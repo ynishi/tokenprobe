@@ -29,7 +29,7 @@ use tokenprobe_core::domain::words::{AgentId, AgentName, ToolCallId};
 
 use super::line::{is_blank, optional_word};
 use crate::adapters::claude_code::facts::{agent_name, count};
-use crate::adapters::claude_code::json::{Member, opens_an_object};
+use crate::adapters::wire::json::{Member, opens_an_object};
 
 /// The extension of the name of a record.
 pub(super) const EXTENSION: &str = "jsonl";

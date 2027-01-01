@@ -20,12 +20,13 @@ use tokenprobe_core::domain::row::{Desk, Row, Unwritten};
 use tokenprobe_core::domain::rules::{Placing, Rules, Wanted, When};
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
+use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::unkept::Unkept;
 use tokenprobe_core::domain::words::{
     AccountId, AgentName, Basis, BranchName, ChartId, CommitHash, Digest, GroupName, LineId, Model,
-    Moment, Purpose, Reason, RepoName, ReportedCost, RuleName, RulesId, SkillName, ToolName,
-    WorktreeName,
+    Moment, Purpose, Reason, RepoName, ReportedCost, RuleName, RulesId, SkillName, StrandId,
+    ToolName, WorktreeName,
 };
 use tokenprobe_core::ports::{
     CallRepository, ChartRepository, End, GroupRepository, LabelRepository, OutputFailed,
@@ -278,6 +279,7 @@ fn a_commit_told_without_its_call_is_held_once_and_read_back() {
                 Vec::new(),
                 told.clone(),
                 Vec::new(),
+                Vec::new(),
                 BTreeSet::new(),
                 BTreeSet::new(),
             )
@@ -327,6 +329,7 @@ fn what_is_read_piece_by_piece_is_of_one_state_until_the_reader_writes() {
         .take(
             vec![told("e", "a")],
             Unasked::default(),
+            Vec::new(),
             Vec::new(),
             BTreeSet::new(),
             BTreeSet::new(),
@@ -412,6 +415,7 @@ fn an_input_that_could_not_be_read_is_held_once() {
             .take(
                 Vec::new(),
                 Unasked::default(),
+                Vec::new(),
                 one,
                 BTreeSet::new(),
                 BTreeSet::new(),
@@ -444,6 +448,7 @@ fn an_input_that_was_read_since_is_told_no_more_in_either_order() {
                 .take(
                     Vec::new(),
                     Unasked::default(),
+                    Vec::new(),
                     unread,
                     read_since,
                     BTreeSet::new(),
@@ -954,6 +959,7 @@ fn take_with(store: &Store, mark: Mark, calls: Vec<Call>) -> Result<(), String> 
     let taken = store.calls_with(mark).take(
         calls,
         nothing.0,
+        Vec::new(),
         nothing.1,
         BTreeSet::new(),
         BTreeSet::new(),
@@ -1022,14 +1028,15 @@ fn a_file_of_the_calls_from_before_the_marks_gets_them() {
     db.execute_batch(
         "DROP TABLE followed; DROP TABLE followed_since;
          DROP TABLE client_statement; DROP TABLE in_turn; DROP TABLE asked_in;
-         DROP TABLE asked_did; DROP TABLE followed_file;",
+         DROP TABLE asked_did; DROP TABLE followed_file; DROP TABLE strand;
+         DROP TABLE made_on; DROP TABLE asked_on;",
     )
     .unwrap();
     let form: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    // The step that made the marks, and the one after it.
-    db.pragma_update(None, "user_version", form - 2).unwrap();
+    // The step that made the marks, and the two after it.
+    db.pragma_update(None, "user_version", form - 3).unwrap();
     drop(db);
     assert!(store.followed().all().unwrap().is_empty());
     take_with(&store, mark(None, 5), Vec::new()).unwrap();
@@ -1068,6 +1075,12 @@ fn everything() -> Told {
     Told {
         calls: vec![full("c")],
         unasked,
+        strands: vec![{
+            let mut strand = Strand::named(StrandId::new("k").unwrap());
+            strand.is_of(session("s"));
+            strand.is_known_as(session("other"));
+            strand
+        }],
         subagents: vec![subagent],
         unread: vec![Unread {
             digest: Digest::new("d").unwrap(),
@@ -1125,6 +1138,7 @@ fn see(store: &Store, seen: BTreeSet<Sighting>) {
         .take(
             Vec::new(),
             Unasked::default(),
+            Vec::new(),
             Vec::new(),
             BTreeSet::new(),
             seen,
@@ -1219,18 +1233,20 @@ type Parts = (
     Vec<Subagent>,
     Vec<Unread>,
     BTreeSet<Sighting>,
+    Vec<Strand>,
 );
 
 fn parts(told: Told) -> Parts {
     let Told {
         calls,
         unasked,
+        strands,
         subagents,
         unread,
         read_since: _,
         seen,
     } = told;
-    (calls, unasked, subagents, unread, seen)
+    (calls, unasked, subagents, unread, seen, strands)
 }
 
 /// Puts an event into the log as another program could.

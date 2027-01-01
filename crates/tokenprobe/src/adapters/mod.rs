@@ -12,35 +12,44 @@
 //! |---|---|
 //! | [`claude_code`] | Claude Code |
 //! | [`codex`] | Codex |
+//! | [`antigravity`] | the Antigravity CLI |
 //!
 //! All of them are in the one program, whichever a user has: there is no feature to choose. A module
 //! here names the core and itself and nothing else of this crate, so one agent is added beside
-//! another and changes none; a test sees to it.
+//! another and changes none; a test sees to it. The one exception is `wire`, which reads the forms
+//! that more than one of them reads, JSON and the log export, and names no agent: an adapter may
+//! name it.
 //!
 //! This module is no adapter: it is the list of them. What is outside of the adapters asks an
-//! [`Agent`] for its hooks of a place, its session records and its words, and does not name the
-//! module for them. An adapter gives what it knows by its own types, and the types that are the
-//! same for all are made of them here. Which agent is meant is said here alone:
+//! [`Agent`] for its words, and what it is [`Recorded`] or [`Hooked`] as for its session records and
+//! its hooks, and does not name the module for them. An adapter gives what it knows by its own
+//! types, and the types that are the same for all are made of them here. Which agent is meant is
+//! said here alone:
 //!
 //! - whose a hook is: the command `hook` is told it (`--for`, by [`Agent::typed`]), and `listen` knows
-//!   it by the path ([`Agent::place_path`]);
-//! - whose a delivery of the log export is: [`OF_LOGS`], which [`decode_logs`] reads;
+//!   it by the path ([`Hooked::place_path`]);
+//! - whose a part of a delivery of the log export is: [`decode_logs`], which reads it and tells it
+//!   by the service its resource names;
 //! - whose a call of the ledger is: [`agent_of`], by the client kept with it;
-//! - whose a record is that `import` is given: [`Agent::of_first_line`];
+//! - whose a record is that `import` is given: [`Recorded::of_first_line`];
+//! - whether an agent writes session records, and whether it runs hooks: [`Agent::recorded`] and
+//!   [`Agent::hooked`];
 //! - what does not know which agent it serves asks all of them: [`around_the_work`],
 //!   [`names_no_type`] and [`tool_call_in`]. So do `records`, where session records are looked for,
-//!   and `listen`, which follows those of each.
+//!   and `listen`, which follows those of each;
+//! - what the tool `label` says its label covers, by the name the client gives itself: [`covers`].
 //!
 //! # Adding an agent
 //!
 //! It gets a module here and a line in the list of [`Agent`]. The build then stops at every `match`
-//! on an agent. It does not stop at [`agent_of`] and [`Agent::of_first_line`], which tell the agents
-//! apart and so have to be told of the new one. An agent whose sessions `import` and `listen` read
-//! says where its records are ([`Kept`]) and what a line means ([`Reading`]), and one that has
-//! hooks what is heard of them ([`Agent::heard`]), how it is answered ([`Agent::written`]) and what
-//! they say of a place ([`Agent::notice`]). The build does not stop at what names a module by
-//! itself: the setup, `labelling`, and what takes the text of a time or the names of the
-//! repositories. These have to be looked for; the test of the borders lists them.
+//! on an agent. It does not stop at [`agent_of`], [`decode_logs`] and [`Recorded::of_first_line`],
+//! which tell the agents apart and so have to be told of the new one. An agent whose sessions
+//! `import` and `listen` read is one of [`Recorded`], which says where its records are ([`Kept`])
+//! and what a line means ([`Reading`]), and one that has hooks is one of [`Hooked`], which says what
+//! is heard of them ([`Hooked::heard`]), how it is answered ([`Hooked::written`]) and what they say
+//! of a place ([`Hooked::notice`]). The build does not stop at what names a module by itself: the
+//! setup, `labelling`, and what takes the text of a time or the names of the repositories. These
+//! have to be looked for; the test of the borders lists them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -49,17 +58,21 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{Client, Site};
+use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::label::Placed;
 use tokenprobe_core::domain::words::{
     AgentId, ClientName, Moment, Purpose, SessionId, WorktreeName,
 };
 
+use self::antigravity::{event as antigravity_event, provider as antigravity_provider};
 use self::claude_code::{event, hook, provider, record, settings, stand, time};
 use self::codex::{files, hook as codex_hook, provider as codex_provider, record as codex_record};
 use crate::labelling;
 
+pub mod antigravity;
 pub mod claude_code;
 pub mod codex;
+mod wire;
 
 pub use claude_code::event::Decoded;
 pub use claude_code::facts::{UnreadBefore, Unused};
@@ -106,15 +119,82 @@ agents! {
     ClaudeCode = ("claude-code", "Claude Code"),
     /// Codex.
     Codex = (codex_provider::CLIENT, "Codex"),
+    /// The Antigravity CLI.
+    Antigravity = (antigravity_provider::CLIENT, "the Antigravity CLI"),
 }
 
-/// Whose events come to the path of the log export. Of the agents here Claude Code alone is read by
-/// its events.
-pub const OF_LOGS: Agent = Agent::ClaudeCode;
+/// The agents whose session records are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Recorded {
+    /// Claude Code.
+    ClaudeCode,
+    /// Codex.
+    Codex,
+}
 
-/// Reads one body of the log export, received at `at`.
-pub fn decode_logs(body: &[u8], at: Moment) -> Decoded {
-    event::decode(body, at)
+/// The agents that run hooks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Hooked {
+    /// Claude Code.
+    ClaudeCode,
+    /// Codex.
+    Codex,
+}
+
+/// What one delivery of the log export, received at `at`, holds: each part with the agent that sent
+/// it. Whose a resource is, the service it names says; one that does not name that of the
+/// Antigravity CLI is of Claude Code, and so is a delivery that cannot be read.
+pub fn decode_logs(body: &[u8], at: Moment) -> Vec<(Agent, Decoded)> {
+    let resources = match wire::otlp::resources(body) {
+        Ok(resources) => resources,
+        Err(why) => return vec![(Agent::ClaudeCode, event::unread(body, &why, at))],
+    };
+    let (of_antigravity, of_claude_code): (Vec<_>, Vec<_>) = resources
+        .into_iter()
+        .partition(|resource| sender_of(resource) == Agent::Antigravity);
+    let mut parts = Vec::new();
+    if !of_claude_code.is_empty() || of_antigravity.is_empty() {
+        parts.push((Agent::ClaudeCode, event::decode(of_claude_code, at)));
+    }
+    if !of_antigravity.is_empty() {
+        let heard = antigravity_event::decode(of_antigravity, at);
+        let decoded = Decoded {
+            told: heard.told,
+            unused: Unused {
+                ways: heard.unused_ways,
+                ..Unused::default()
+            },
+            without_id: heard.without_id,
+            untied: heard.untied,
+        };
+        parts.push((Agent::Antigravity, decoded));
+    }
+    parts
+}
+
+/// The one attribute of a resource by which its sender is told.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ServiceName;
+
+impl wire::otlp::Key for ServiceName {
+    const ALL: &'static [ServiceName] = &[ServiceName];
+
+    fn name(self) -> &'static str {
+        "service.name"
+    }
+}
+
+/// Whose the records of a resource are. A resource that names its service not once is one of Claude
+/// Code.
+fn sender_of(resource: &wire::otlp::Resource) -> Agent {
+    let named = wire::otlp::Attributes::<ServiceName>::of(&resource.attributes);
+    let service = (!named.is_repeated(ServiceName))
+        .then(|| named.text(ServiceName).ok().flatten())
+        .flatten();
+    match service.as_deref() {
+        Some(antigravity_provider::SERVICE) => Agent::Antigravity,
+        _ => Agent::ClaudeCode,
+    }
 }
 
 /// The agent of a call, by the client kept with it. None: one a newer program knows.
@@ -147,9 +227,14 @@ pub fn client_name(client: Option<&ClientName>) -> &str {
 /// The provider of a call, as the GenAI conventions name it: that of the agent whose calls are told
 /// with no client, or the one that was received with it. None when none was.
 pub fn provider_of(client: Option<&Client>) -> Option<&str> {
-    match client {
-        None => Some(provider::PROVIDER),
-        Some(client) => client.provider.as_ref().map(|name| name.as_str()),
+    let Some(client) = client else {
+        return Some(provider::PROVIDER);
+    };
+    let received = client.provider.as_ref().map(|name| name.as_str());
+    match agent_of(Some(client)) {
+        // It names its providers otherwise than the conventions do.
+        Some(Agent::Antigravity) => received.map(antigravity_provider::convention),
+        Some(Agent::ClaudeCode | Agent::Codex) | None => received,
     }
 }
 
@@ -159,15 +244,60 @@ impl Agent {
         match self {
             Agent::ClaudeCode => provider::CLIENT,
             Agent::Codex => codex_provider::CLIENT,
+            Agent::Antigravity => antigravity_provider::CLIENT,
+        }
+    }
+
+    /// What it is as one whose session records are read; none when none of it are. Here alone is
+    /// that said.
+    pub fn recorded(self) -> Option<Recorded> {
+        match self {
+            Agent::ClaudeCode => Some(Recorded::ClaudeCode),
+            Agent::Codex => Some(Recorded::Codex),
+            Agent::Antigravity => None,
+        }
+    }
+
+    /// What it is as one that runs hooks; none when it runs none. Here alone is that said.
+    pub fn hooked(self) -> Option<Hooked> {
+        match self {
+            Agent::ClaudeCode => Some(Hooked::ClaudeCode),
+            Agent::Codex => Some(Hooked::Codex),
+            Agent::Antigravity => None,
+        }
+    }
+
+    /// Whether a call that the events alone told of, for this purpose, lacks no record: none of one
+    /// whose records are not read does.
+    pub fn never_records(self, purpose: Option<&Purpose>) -> bool {
+        self.recorded()
+            .is_none_or(|of| purpose.is_some_and(|one| of.never_records(one)))
+    }
+}
+
+impl Recorded {
+    /// The agent it is.
+    pub fn agent(self) -> Agent {
+        match self {
+            Recorded::ClaudeCode => Agent::ClaudeCode,
+            Recorded::Codex => Agent::Codex,
+        }
+    }
+
+    /// Whether it writes no record of the calls for this purpose.
+    pub fn never_records(self, purpose: &Purpose) -> bool {
+        match self {
+            Recorded::ClaudeCode => provider::is_never_recorded(purpose),
+            Recorded::Codex => false,
         }
     }
 
     /// Whose the record is that begins with this line.
-    pub fn of_first_line(line: &[u8]) -> Agent {
+    pub fn of_first_line(line: &[u8]) -> Recorded {
         if codex_record::begins(line) {
-            Agent::Codex
+            Recorded::Codex
         } else {
-            Agent::ClaudeCode
+            Recorded::ClaudeCode
         }
     }
 
@@ -181,43 +311,53 @@ impl Agent {
     /// The directory it keeps its session records in, or why that cannot be told.
     pub fn records_directory(self) -> Result<PathBuf, String> {
         match self {
-            Agent::ClaudeCode => settings::file::directory().map_err(|why| why.to_string()),
-            Agent::Codex => files::directory().map_err(|why| why.to_string()),
+            Recorded::ClaudeCode => settings::file::directory().map_err(|why| why.to_string()),
+            Recorded::Codex => files::directory().map_err(|why| why.to_string()),
         }
     }
 
     /// Its records below a directory it keeps them in, which need not be there.
     pub fn kept_below(self, directory: PathBuf) -> Kept {
         match self {
-            Agent::ClaudeCode => Kept::ClaudeCode(directory),
-            Agent::Codex => Kept::Codex(Box::new(files::Files::below(directory))),
+            Recorded::ClaudeCode => Kept::ClaudeCode(directory),
+            Recorded::Codex => Kept::Codex(Box::new(files::Files::below(directory))),
         }
     }
 
     /// What the lines of its record at `path` are read into, when all of it is read.
     pub fn reading(self, path: &Path) -> Reading {
         match self {
-            Agent::ClaudeCode => Reading::ClaudeCode(Box::new(record::Reading::of(path))),
-            Agent::Codex => Reading::Codex(Box::new(codex_record::Reading::begun())),
+            Recorded::ClaudeCode => Reading::ClaudeCode(Box::new(record::Reading::of(path))),
+            Recorded::Codex => Reading::Codex(Box::new(codex_record::Reading::begun())),
         }
     }
 
     /// The same, when it is read on as it grows. None while what it is read by is not there.
     pub fn reading_on(self, path: &Path) -> io::Result<Option<Reading>> {
         match self {
-            Agent::ClaudeCode => {
+            Recorded::ClaudeCode => {
                 let reading = record::Reading::begun(path)?;
                 Ok(reading.map(|reading| Reading::ClaudeCode(Box::new(reading))))
             }
-            Agent::Codex => Ok(Some(self.reading(path))),
+            Recorded::Codex => Ok(Some(self.reading(path))),
+        }
+    }
+}
+
+impl Hooked {
+    /// The agent it is.
+    pub fn agent(self) -> Agent {
+        match self {
+            Hooked::ClaudeCode => Agent::ClaudeCode,
+            Hooked::Codex => Agent::Codex,
         }
     }
 
     /// The path its hooks of a place are sent to.
     pub fn place_path(self) -> &'static str {
         match self {
-            Agent::ClaudeCode => stand::PATH,
-            Agent::Codex => codex_hook::PATH,
+            Hooked::ClaudeCode => stand::PATH,
+            Hooked::Codex => codex_hook::PATH,
         }
     }
 
@@ -225,9 +365,9 @@ impl Agent {
     /// that cannot be read, which `listen` counts.
     pub fn notice(self, body: &[u8]) -> Result<Option<Noticed>, NotAnInput> {
         match self {
-            Agent::ClaudeCode => stand::read(body),
+            Hooked::ClaudeCode => stand::read(body),
             // The command `hook` sends what tells of a place, or that it could not read one.
-            Agent::Codex => {
+            Hooked::Codex => {
                 let seen = codex_hook::Sent::read(body).map_err(|_| NotAnInput)?;
                 Noticed::at(seen.session, seen.look, seen.directory).map(Some)
             }
@@ -237,11 +377,11 @@ impl Agent {
     /// Reads the input of a hook that runs a command.
     pub fn heard(self, input: &str) -> Result<Heard, NotAnInput> {
         match self {
-            Agent::ClaudeCode => {
+            Hooked::ClaudeCode => {
                 let label = settings::wanted::label_tool(labelling::SERVER, labelling::LABEL);
                 Input::read(input, &label).map(Heard::Event)
             }
-            Agent::Codex => {
+            Hooked::Codex => {
                 let heard = codex_hook::heard(input).map_err(|_| NotAnInput)?;
                 // A value of texts alone is always written.
                 let body = |sent: codex_hook::Sent| sent.written().map_err(|_| NotAnInput);
@@ -273,8 +413,8 @@ impl Agent {
     /// The answer to a hook as it reads it; none when there is nothing to say to it.
     pub fn written(self, answer: &Answer) -> Result<Option<Value>, serde_json::Error> {
         match self {
-            Agent::ClaudeCode => answer.written(),
-            Agent::Codex => {
+            Hooked::ClaudeCode => answer.written(),
+            Hooked::Codex => {
                 let told = match &answer.agent {
                     Some(ToAgent::Tell(On::Prompt, text)) => Some((codex_hook::On::Prompt, text)),
                     Some(ToAgent::Tell(On::SubagentStart, text)) => {
@@ -292,8 +432,8 @@ impl Agent {
     /// Whether it takes a context of this length from a hook as it is.
     pub fn takes(self, text: &str) -> bool {
         match self {
-            Agent::ClaudeCode => text.chars().count() <= hook::LIMIT,
-            Agent::Codex => text.len() <= codex_hook::LIMIT,
+            Hooked::ClaudeCode => text.chars().count() <= hook::LIMIT,
+            Hooked::Codex => text.len() <= codex_hook::LIMIT,
         }
     }
 
@@ -301,16 +441,8 @@ impl Agent {
     /// `listen` reads of the records it reads at its next start.
     pub fn loses_what_is_not_received(self) -> bool {
         match self {
-            Agent::ClaudeCode => true,
-            Agent::Codex => false,
-        }
-    }
-
-    /// Whether it writes no record of the calls for this purpose.
-    pub fn never_records(self, purpose: &Purpose) -> bool {
-        match self {
-            Agent::ClaudeCode => provider::is_never_recorded(purpose),
-            Agent::Codex => false,
+            Hooked::ClaudeCode => true,
+            Hooked::Codex => false,
         }
     }
 }
@@ -321,8 +453,8 @@ pub fn around_the_work() -> BTreeSet<Purpose> {
         .into_iter()
         .flat_map(|agent| match agent {
             Agent::ClaudeCode => provider::never_recorded(),
-            // Nothing is told of what a call of Codex was for.
-            Agent::Codex => BTreeSet::new(),
+            // Nothing is told of what a call of the others was for.
+            Agent::Codex | Agent::Antigravity => BTreeSet::new(),
         })
         .collect()
 }
@@ -331,7 +463,7 @@ pub fn around_the_work() -> BTreeSet<Purpose> {
 pub fn names_no_type(word: &str) -> bool {
     Agent::ALL.into_iter().any(|agent| match agent {
         Agent::ClaudeCode => provider::names_no_type(word),
-        Agent::Codex => false,
+        Agent::Codex | Agent::Antigravity => false,
     })
 }
 
@@ -339,14 +471,14 @@ pub fn names_no_type(word: &str) -> bool {
 pub enum Heard {
     /// An event to answer.
     Event(Input),
-    /// What `listen` is sent of a place, at [`Agent::place_path`]. The agent is answered nothing.
+    /// What `listen` is sent of a place, at [`Hooked::place_path`]. The agent is answered nothing.
     Place(Vec<u8>),
     /// A hook of a place that lacks what tells one. The agent is answered nothing.
     UnreadPlace {
         /// The name of the member that is missing or cannot be used: a word of the code of the
         /// adapter, and nothing of the input.
         lacks: &'static str,
-        /// What `listen` is sent of it, at [`Agent::place_path`], for it to count it.
+        /// What `listen` is sent of it, at [`Hooked::place_path`], for it to count it.
         body: Vec<u8>,
     },
 }
@@ -359,6 +491,14 @@ pub struct Requested<'a> {
     pub id: &'a Value,
     /// The prompt or the subagent the tool call is in, when the request says it.
     pub within: Option<Placed>,
+    /// How sure a label is that is kept on this id (REQ-49).
+    pub strength: Strength,
+}
+
+/// What the tool `label` says a label covers for the client of this name to an MCP server; none
+/// where it covers what it does for the others.
+pub fn covers(mcp_client: &str) -> Option<&'static str> {
+    (mcp_client == antigravity_provider::MCP_CLIENT).then_some(antigravity_provider::COVERS)
 }
 
 /// The tool call in the `_meta` of a request. A member that is `null` is taken for one that is not
@@ -371,12 +511,21 @@ pub fn tool_call_in(meta: &Value) -> Option<Requested<'_>> {
                 member: provider::TOOL_CALL,
                 id,
                 within: None,
+                strength: Strength::Record,
             })
         }
         Agent::Codex => Some(Requested {
             member: codex_provider::TOOL_CALL,
             id: codex_provider::tool_call(meta)?,
             within: codex_provider::made_in(meta),
+            strength: Strength::Record,
+        }),
+        // What stands for the tool call is in no document of the client (REQ-49).
+        Agent::Antigravity => Some(Requested {
+            member: antigravity_provider::TOOL_CALL,
+            id: antigravity_provider::tool_call(meta)?,
+            within: antigravity_provider::made_in(meta),
+            strength: Strength::Estimate,
         }),
     })
 }
@@ -484,10 +633,10 @@ impl Looked {
 
 impl Kept {
     /// Whose they are.
-    pub fn agent(&self) -> Agent {
+    pub fn agent(&self) -> Recorded {
         match self {
-            Kept::ClaudeCode(_) => Agent::ClaudeCode,
-            Kept::Codex(_) => Agent::Codex,
+            Kept::ClaudeCode(_) => Recorded::ClaudeCode,
+            Kept::Codex(_) => Recorded::Codex,
         }
     }
 
@@ -836,6 +985,25 @@ mod tests {
         });
         let found = tool_call_in(&meta).expect("a tool call");
         assert_eq!((found.member, found.within), (provider::TOOL_CALL, None));
+    }
+
+    #[test]
+    fn a_resource_is_of_another_agent_only_when_it_names_that_service_once() {
+        let named = |value: &str| serde_json::json!({ "key": "service.name", "value": { "stringValue": value } });
+        let other = antigravity_provider::SERVICE;
+        for (attributes, whose) in [
+            (vec![], Agent::ClaudeCode),
+            (vec![named("some-service")], Agent::ClaudeCode),
+            (vec![named(other)], Agent::Antigravity),
+            (vec![named(other), named(other)], Agent::ClaudeCode),
+        ] {
+            let body = serde_json::json!({ "resourceLogs": [
+                { "resource": { "attributes": attributes }, "scopeLogs": [] },
+            ] });
+            let parts = decode_logs(body.to_string().as_bytes(), Moment::at(1));
+            let of: Vec<Agent> = parts.iter().map(|(agent, _)| *agent).collect();
+            assert_eq!(of, [whose], "{body}");
+        }
     }
 
     /// A newer program can keep the calls of a client this one does not know.

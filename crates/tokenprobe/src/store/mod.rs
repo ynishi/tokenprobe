@@ -29,7 +29,9 @@
 //! What an older program would take for something else is in a table of its own. So the calls of a
 //! client that is named are not among those told without one: a program that does not know the client
 //! shows none of them, and says nothing wrong of them. Which of the two tables a call goes into is
-//! decided at one place, by whether it names a client.
+//! decided at one place, by whether it names a client. What such a client tells of a run by a strand,
+//! an id in all it tells of the run, is kept as it was told in `strand`, `made_on` and `asked_on`:
+//! which session and run that is gets worked out when the rows are made, and is never kept.
 //!
 //! # The events
 //!
@@ -156,6 +158,7 @@ static CALL: Kind = Kind {
         include_str!("../../migrations/call/0003.sql"),
         include_str!("../../migrations/call/0004.sql"),
         include_str!("../../migrations/call/0005.sql"),
+        include_str!("../../migrations/call/0006.sql"),
     ],
     old: old::CALL,
     loss: Loss {

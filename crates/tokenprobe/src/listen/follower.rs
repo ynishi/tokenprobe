@@ -45,7 +45,7 @@ use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed};
 
 use super::say;
 use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::{Agent, AsRead, Follow, RecordName};
+use crate::adapters::{Agent, AsRead, Follow, RecordName, Recorded};
 use crate::records::{Following, Found, Of, ReadOn, Records, Stamp, Why, is_to_read};
 use crate::store::{FileMark, Mark, Marking, Store};
 use crate::system::{self, LOCK_WAIT, SystemClock};
@@ -63,7 +63,7 @@ const WAIT: Duration = match LOCK_WAIT.checked_div(2) {
 };
 
 /// A session something came of, and whose it is.
-pub(super) type Signalled = (Agent, SessionId);
+pub(super) type Signalled = (Recorded, SessionId);
 
 /// Follows the records of the sessions that `came` names until it has no sender any more.
 pub(super) fn run(
@@ -327,8 +327,8 @@ enum Marked {
     File(ClientName, String),
 }
 
-fn client_of(agent: Agent) -> Result<ClientName, String> {
-    ClientName::new(agent.name()).map_err(|why| why.to_string())
+fn client_of(agent: Recorded) -> Result<ClientName, String> {
+    ClientName::new(agent.agent().name()).map_err(|why| why.to_string())
 }
 
 /// The mark of a record as it was found. Here alone is it told by how its record is followed where
@@ -575,7 +575,7 @@ impl Follower {
         };
         let marks = followed.all().map_err(|failed| why(&failed))?;
         let mut of_files = Vec::new();
-        for agent in Agent::ALL {
+        for agent in Agent::ALL.into_iter().filter_map(Agent::recorded) {
             let of_agent = followed.files(&client_of(agent)?);
             of_files.extend(of_agent.map_err(|failed| why(&failed))?);
         }
@@ -721,7 +721,7 @@ mod tests {
     }
 
     fn of_claude(id: &str) -> Signalled {
-        (Agent::ClaudeCode, session(id))
+        (Recorded::ClaudeCode, session(id))
     }
 
     #[test]
@@ -783,7 +783,7 @@ mod tests {
             let store = Store::of(&root.join("ledger.jsonl"), Duration::from_millis(50));
             Place {
                 follower: Follower::of(store, now, no_repos),
-                records: Records::below(Agent::ClaudeCode, root.clone()),
+                records: Records::below(Recorded::ClaudeCode, root.clone()),
                 root,
             }
         }
@@ -974,7 +974,10 @@ mod tests {
         for name in ["agent-a1.jsonl", "agent-a2.jsonl", "agent-a2.meta.json"] {
             fs::write(run.join(name), "{}").expect("written");
         }
-        let found = place.records.of(Agent::ClaudeCode, &session(SESSION)).found;
+        let found = place
+            .records
+            .of(Recorded::ClaudeCode, &session(SESSION))
+            .found;
         let rests_on: Vec<Option<i64>> = found.iter().map(|one| one.stamp.beside).collect();
         // The session has two records of a workflow; one of these has no meta file, and one has one.
         assert!(

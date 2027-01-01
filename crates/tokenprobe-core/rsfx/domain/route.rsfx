@@ -20,6 +20,8 @@
 //! - A go is not believed by its id alone: a tool call of it has to have started the subagent, or to
 //!   have sent it the message.
 //! - No time and no order is read.
+//! - From a call or a tool call of which it cannot be said which run it is of there is no way, and it
+//!   is said so (`without_a_run`): it is not taken for one of the session itself.
 //! - A way a record stops falls back to nothing. What began the subagent stands only while no record
 //!   says what the call answers, which tool call started it, or which call asked for that one, and
 //!   gives way to the records that say it.
@@ -31,6 +33,7 @@ use super::evidence::Strength;
 use super::label::Subject;
 use super::scope::{told_or, Scope, Settled, WhoAsked};
 use super::subagent::Parent;
+use super::told::Unsure;
 use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 
 /// Why the prompt a call served cannot be told.
@@ -38,7 +41,23 @@ use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 pub enum Stop {
     NoPrompt, AnswerNotSeen, AnswerUntold, FromOtherAgent, NotConfirmed, StartNotSeen, ToolCallNotSeen, Disputed,
     Loops,
+    /// Which run made it, or asked for it, cannot be said: nothing tells of it, or two tell
+    /// differently.
+    RunNotSeen, RunDisputed,
 }
+
+/// The stop of a run that cannot be said.
+fn untold(why: Unsure) -> Stop {
+    match why {
+        Unsure::NotSeen => Stop::RunNotSeen,
+        Unsure::Disputed => Stop::RunDisputed,
+    }
+}
+
+/// Why there is no way from what no run is told of: the one place that says it.
+pub(super) fn without_a_run(why: Unsure) -> Served
+    ensures matches!(result, Served::Stopped { at: None, .. })
+{ Served::Stopped { why: untold(why), at: None } }
 
 /// By what the prompt was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,10 +112,16 @@ pub fn carried(whole: &Whole) -> Option<&PromptId> {
 // A scope and a call made apart seldom name one subagent: it takes many to come to an estimate.
 #[property(cases = 50000, seed = 1)]
 pub fn served(scope: &Scope, whole: &Whole) -> Served
-    ensures !matches!((&result, &whole.run), (Served::Prompt { way: Way::Start, .. }, Run::Main))
+    ensures !matches!((&result, &whole.run), (Served::Prompt { way: Way::Start, .. }, Ok(Run::Main)))
     ensures !matches!(&result, Served::Prompt { way: Way::Start, through, .. } if through.is_empty())
+    ensures whole.run.is_ok() || matches!(result, Served::Stopped { why: Stop::RunNotSeen | Stop::RunDisputed, at: None })
     covers matches!(result, Served::Prompt { way: Way::Start, .. })
-{ served_from(scope, &whole.session, Spot::Call(whole)) }
+{
+    match whole.run {
+        Ok(_) => served_from(scope, &whole.session, Spot::Call(whole)),
+        Err(why) => without_a_run(why),
+    }
+}
 
 /// The prompt a tool call served that a run asked for, by no call that is known.
 pub fn served_in(scope: &Scope, asked: &AskedIn) -> Served
@@ -158,7 +183,10 @@ fn follow(scope: &Scope, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<R
     };
     // The call that is followed, and the run it is followed in: another than its own of a copy.
     let mut of = whole;
-    let mut place = place_of(whole);
+    let mut place = match place_of(whole) {
+        Ok(place) => place,
+        Err(why) => return Err(Stopped { why: untold(why), at: None }),
+    };
     let mut at = None;
     let mut seen = BTreeSet::new();
     loop {
@@ -276,10 +304,13 @@ fn gave<'a>(scope: &'a Scope, key: &AgentKey, turn: &TurnId) -> Result<&'a Asked
 }
 
 /// The run the call says it was made in.
-fn place_of(whole: &Whole) -> Parent {
+fn place_of(whole: &Whole) -> Result<Parent, Unsure>
+    ensures result.is_ok() == whole.run.is_ok()
+{
     match &whole.run {
-        Run::Main => Parent::Main,
-        Run::Agent { id, .. } => Parent::Agent(id.clone()),
+        Ok(Run::Main) => Ok(Parent::Main),
+        Ok(Run::Agent { id, .. }) => Ok(Parent::Agent(id.clone())),
+        Err(why) => Err(*why),
     }
 }
 
@@ -300,6 +331,7 @@ fn asking<'a>(scope: &'a Scope, tool_call: &ToolCallId) -> Result<Asking<'a>, St
     match scope.who_asked(tool_call) {
         WhoAsked::Call(id) => scope.call(id).map(Asking::Call).ok_or(Stop::ToolCallNotSeen),
         WhoAsked::Run(asked) => Ok(Asking::Run(asked)),
+        WhoAsked::Unplaced { why, .. } => Err(untold(why)),
         WhoAsked::Unknown(unsure) => told_or(Err(unsure), Stop::ToolCallNotSeen, Stop::Disputed),
     }
 }
@@ -316,8 +348,8 @@ fn asked_to_start<'a>(scope: &'a Scope, key: &AgentKey) -> Result<Asking<'a>, St
 fn started_in(scope: &Scope, key: &AgentKey) -> Result<Parent, Stop> {
     let why = match asked_to_start(scope, key) {
         Ok(Asking::Run(asked)) => return Ok(place_of_asker(&asked.by)),
-        Ok(Asking::Call(settled)) if !(place_of(&settled.whole) == Parent::Agent(key.agent.clone()) && settled.call.is_copy_of(key)) => {
-            return Ok(place_of(&settled.whole));
+        Ok(Asking::Call(settled)) if !(place_of(&settled.whole) == Ok(Parent::Agent(key.agent.clone())) && settled.call.is_copy_of(key)) => {
+            return place_of(&settled.whole).map_err(untold);
         }
         Ok(Asking::Call(_)) => Stop::StartNotSeen,
         Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => why,
@@ -374,7 +406,7 @@ fn sent(scope: &Scope, to: &AgentKey, prompt: &PromptId) -> bool {
 pub fn run_of(scope: &Scope, call: &Call, whole: &Whole) -> Option<Parent>
     requires *call.id() == whole.id
 {
-    let mut place = place_of(whole);
+    let Ok(mut place) = place_of(whole) else { return None };
     let mut seen = BTreeSet::new();
     while let Parent::Agent(agent) = &place {
         let key = AgentKey { session: whole.session.clone(), agent: agent.clone() };
@@ -412,9 +444,9 @@ pub fn lineage(scope: &Scope, call: &Call, whole: &Whole) -> Vec<AgentId>
 
 /// The tool call that started the subagent the call is of.
 pub fn started_by<'a>(scope: &'a Scope, whole: &Whole) -> Option<&'a ToolCallId>
-    ensures result.is_none() || !matches!(whole.run, Run::Main)
+    ensures result.is_none() || matches!(whole.run, Ok(Run::Agent { .. }))
 {
-    let Run::Agent { id, .. } = &whole.run else { return None };
+    let Ok(Run::Agent { id, .. }) = &whole.run else { return None };
     starter(scope, &whole.session, id)
 }
 
@@ -437,8 +469,9 @@ fn starter<'a>(scope: &'a Scope, session: &SessionId, agent: &AgentId) -> Option
 /// subagent, of one. None while it is not known who asked for it.
 pub fn made_with(scope: &Scope, tool_call: &ToolCallId) -> Option<Subject>
     ensures result.as_ref().is_none_or(|on| matches!(on, Subject::Prompt(_) | Subject::Agent(_)))
-    ensures result.is_none() || !matches!(scope.who_asked(tool_call), WhoAsked::Unknown(_))
+    ensures result.is_none() || scope.meant_by(tool_call).is_ok_and(|one| !matches!(scope.who_asked(one), WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)))
 {
+    let Ok(tool_call) = scope.meant_by(tool_call) else { return None };
     let Ok(asking) = asking(scope, tool_call) else { return None };
     match asking {
         Asking::Call(settled) => match run_of(scope, &settled.call, &settled.whole)? {
@@ -613,7 +646,7 @@ mod tests {
         let scope = records.scope();
         let of = |id| match scope.who_asked(&ToolCallId::known(id)) {
             WhoAsked::Run(asked) => (served_in(&scope, asked), asker_started_by(&scope, asked).cloned()),
-            other @ (WhoAsked::Call(_) | WhoAsked::Unknown(_)) => panic!("{other:?}"),
+            other @ (WhoAsked::Call(_) | WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)) => panic!("{other:?}"),
         };
         assert_eq!(of("t"), (at("p", vec![agent("a")]), Some(ToolCallId::known("of_a"))));
         assert_eq!(of("u"), (at("p", Vec::new()), None));

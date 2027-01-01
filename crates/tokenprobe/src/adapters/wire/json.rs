@@ -1,5 +1,5 @@
-//! What the readers of Claude Code's JSON share: a structure that is read from an object only, and a
-//! member that is checked for its type.
+//! What the readers of JSON share: a structure that is read from an object only, and a member that
+//! is checked for its type.
 //!
 //! ```text
 //! a structure  a JSON object ─────────────────────> Obj(structure)

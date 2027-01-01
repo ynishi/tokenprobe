@@ -7,8 +7,8 @@ your machine, and treats each model call as one line of it. A call gets one
 account of a chart you manage, and any number of tags. What comes out is a row
 for each call, with its labels, its tokens and the cost the provider reported,
 and another tool groups the rows and adds them up. tokenprobe adds nothing up
-and judges nothing. It reads Claude Code, and the session records of
-[Codex](#codex).
+and judges nothing. It reads Claude Code, the session records of
+[Codex](#codex) and the events of the [Antigravity CLI](#antigravity-cli).
 
 Which tool gets the rows, and which fields of them, is yours to choose
 ([below](#what-a-tool-is-handed)). `tokenprobe rows --help` lists every
@@ -250,6 +250,25 @@ Without them the rows come with the next start of `listen`, or by an import, and
 have no branch.
 
 An older tokenprobe on the same ledger does not show the rows of Codex.
+
+## Antigravity CLI
+
+```sh
+tokenprobe setup --for antigravity
+```
+
+It changes nothing: it writes the variables that make the Antigravity CLI send
+its events, the command that registers the MCP server `tokenprobe mcp`, what
+lets the tool `label` be used without asking, and how to undo it. Keep
+`tokenprobe listen` running: what is sent while it does not run is lost.
+
+A row is written for each response, with its tokens, model, session and run. A
+label the agent gives is an estimate. It covers what the agent does until it ends
+its turn, and not the subagents it started: each gives its own.
+
+Not there yet: the branch, worktree and repository of a row, telling the agent
+to label at the start of a message, and a label of the agent reaching its
+subagents.
 
 ## Accounts, tags and groups
 

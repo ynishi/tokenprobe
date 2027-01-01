@@ -1,13 +1,13 @@
 //! One request body of the provider's log export, in the OTLP JSON encoding (ADR-4, ADR-5, ADR-42,
-//! ADR-170, REQ-37, REQ-59, REQ-67, REQ-72).
+//! ADR-170, REQ-37, REQ-59, REQ-67, REQ-72). Its envelope and the form of its attributes are read
+//! by `adapters::wire`; what the events and attributes of the provider mean is read here.
 //!
 //! ```text
 //! body bytes
-//!   │  not JSON, not an object, no `resourceLogs` array, an entry on the way to the
-//!   │  records that is not an object ────────────────────> one unread input (the body)
+//!   │  cannot be read as a delivery ─────────────────────> one unread input (the body)
 //!   v
-//! resourceLogs[] ─> resource.attributes[] ─> the version the provider reports
-//!                └> scopeLogs[] ─> logRecords[]     each kept as its own raw text
+//! resources ─> the attributes of each ─> the version the provider reports
+//!          └─> its records, each kept as its own raw text
 //!                                       │
 //!                    the kind first, from `event.name`
 //!                      │ cannot be told ───────────────────> unread input (the record)
@@ -21,10 +21,6 @@
 //!                           else ──────────────────────────> what the event says of the call,
 //!                                                            and what its subagent runs under
 //! ```
-//!
-//! The encoding of an attribute is `{"key": text, "value": {"stringValue" | "intValue" |
-//! "doubleValue" | "boolValue" | "arrayValue": ...}}`, with exactly one of these in the value. An
-//! `intValue` and a `timeUnixNano` are read from a JSON number and from a JSON string of digits.
 //!
 //! - The cost (REQ-67) is `cost_usd_micros` divided by one million, built as decimal text, so no float
 //!   is on the way. Without it, it is `cost_usd` as the text of its number, one with an exponent written
@@ -51,21 +47,20 @@
 //! To find an unread record, compute the SHA-256 of its bytes, as the provider wrote them inside of the
 //! body, and look for that digest. Its reason says which key to look at.
 
-use std::collections::{HashMap, HashSet};
-
-use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{CacheWriteSplit, Path, Run, Source, Statement, Tokens};
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{
-    AgentId, AgentKey, CallId, Model, Moment, NotAWord, PromptId, Purpose, ReportedCost, SessionId,
+    AgentId, AgentKey, CallId, Model, Moment, PromptId, Purpose, ReportedCost, SessionId,
     ToolCallId,
 };
 
-use crate::adapters::claude_code::facts::{Telling, Unused, agent_name, count, no_word};
-use crate::adapters::claude_code::json::{Member, Obj, opens_an_object};
+use crate::adapters::claude_code::facts::{Telling, Unused, agent_name, count};
+use crate::adapters::wire::otlp::Key as _;
+use crate::adapters::wire::otlp::{
+    self, Attributes, Encoding, Resource, UNSCANNABLE, keys, missing, no_word, time_of, twice,
+};
 
 /// The kind of record that is one call.
 const CALL_EVENT: &str = "api_request";
@@ -86,28 +81,6 @@ pub struct Decoded {
 }
 
 // ---- the keys that are read ----------------------------------------------
-
-/// Defines the keys from one list, so that one cannot be scanned and have no name.
-macro_rules! keys {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
-        /// The attributes whose values are read.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        enum Key {
-            $($variant),+
-        }
-
-        impl Key {
-            const ALL: &'static [Key] = &[$(Key::$variant),+];
-
-            /// The key as the provider writes it.
-            fn name(self) -> &'static str {
-                match self {
-                    $(Key::$variant => $name),+
-                }
-            }
-        }
-    };
-}
 
 keys! {
     EventName => "event.name",
@@ -145,307 +118,7 @@ const CHECKED: [(Key, Encoding); 5] = [
     (Key::EventSequence, Encoding::Int),
 ];
 
-// ---- the envelope -------------------------------------------------------
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct Body {
-    resource_logs: Option<Vec<Obj<ResourceLogs>>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct ResourceLogs {
-    resource: Option<Obj<Resource>>,
-    scope_logs: Option<Vec<Obj<ScopeLogs>>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Resource {
-    attributes: Option<Vec<Box<RawValue>>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct ScopeLogs {
-    log_records: Option<Vec<Box<RawValue>>>,
-}
-
-/// What a log record is read for: its time, and its attributes, kept as raw text so that no value is
-/// read before its key is known to be wanted.
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct LogRecord {
-    time_unix_nano: Option<Box<RawValue>>,
-    attributes: Option<Vec<Box<RawValue>>>,
-}
-
-/// The key of an attribute, and nothing else of it.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct KeyOf {
-    key: Member<String>,
-}
-
-/// The value of an attribute, whose key is wanted.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Attribute {
-    value: Option<Obj<AnyValue>>,
-}
-
-/// The encodings of a value, each kept as raw text so that its type is checked by the one that asks
-/// for it.
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct AnyValue {
-    string_value: Option<Box<RawValue>>,
-    int_value: Option<Box<RawValue>>,
-    double_value: Option<Box<RawValue>>,
-    bool_value: Option<Box<RawValue>>,
-    array_value: Option<Box<RawValue>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Encoding {
-    Text,
-    Int,
-    Double,
-    Bool,
-    Array,
-}
-
-/// A value in exactly one of the encodings.
-struct Value {
-    encoding: Encoding,
-    raw: Box<RawValue>,
-}
-
-impl AnyValue {
-    /// The value, when exactly one of the encodings is there.
-    fn single(self) -> Option<Value> {
-        let all = [
-            (Encoding::Text, self.string_value),
-            (Encoding::Int, self.int_value),
-            (Encoding::Double, self.double_value),
-            (Encoding::Bool, self.bool_value),
-            (Encoding::Array, self.array_value),
-        ];
-        let mut there = all.into_iter().filter_map(|(encoding, raw)| {
-            Some(Value {
-                encoding,
-                raw: raw?,
-            })
-        });
-        let first = there.next()?;
-        there.next().is_none().then_some(first)
-    }
-}
-
-/// A whole number as the encoding gives it: a JSON number, or a JSON string.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum IntForm {
-    Unsigned(u64),
-    Signed(i64),
-    Digits(String),
-}
-
-/// Why a text is not a whole number that is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IntFault {
-    /// It is not a whole number written as a JSON number or as digits.
-    NotWhole,
-    /// It is digits, and more of them than a count holds.
-    TooLarge,
-}
-
-/// The whole number `raw` holds, as a JSON number or as a string of digits.
-fn integer_of(raw: &str) -> Result<i128, IntFault> {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    match serde_json::from_str::<IntForm>(raw) {
-        Ok(IntForm::Unsigned(number)) => Ok(i128::from(number)),
-        Ok(IntForm::Signed(number)) => Ok(i128::from(number)),
-        Ok(IntForm::Digits(text)) if digits(&text) => text
-            .parse::<u64>()
-            .map(i128::from)
-            .map_err(|_| IntFault::TooLarge),
-        Ok(IntForm::Digits(_)) => Err(IntFault::NotWhole),
-        // A number of digits alone that was not read is too large, and not another kind of number.
-        Err(_) if digits(raw.strip_prefix('-').unwrap_or(raw)) => Err(IntFault::TooLarge),
-        Err(_) => Err(IntFault::NotWhole),
-    }
-}
-
-impl Value {
-    fn text(&self) -> Option<String> {
-        let text = || serde_json::from_str::<String>(self.raw.get()).ok();
-        (self.encoding == Encoding::Text).then(text).flatten()
-    }
-
-    fn integer(&self) -> Result<i128, IntFault> {
-        if self.encoding == Encoding::Int {
-            integer_of(self.raw.get())
-        } else {
-            Err(IntFault::NotWhole)
-        }
-    }
-
-    /// The text of a number written as a `doubleValue` (its JSON text) or as an `intValue` (its
-    /// digits).
-    fn number_text(&self) -> Option<String> {
-        match self.encoding {
-            Encoding::Double => Some(self.raw.get().to_owned()),
-            Encoding::Int => integer_of(self.raw.get())
-                .ok()
-                .map(|number| number.to_string()),
-            Encoding::Text | Encoding::Bool | Encoding::Array => None,
-        }
-    }
-}
-
-// ---- the attributes of one record ----------------------------------------
-
-/// The attributes of a record or a resource: the raw text of those whose values may be read.
-struct Scanned {
-    wanted: HashMap<Key, Box<RawValue>>,
-    repeated: Vec<String>,
-    /// Whether an attribute was not an object with a key that is text.
-    unscannable: bool,
-}
-
-/// Reads the key of each attribute, keeps the raw text of those [`Key`] names, and notes each key met
-/// a second time and each attribute that has no key.
-fn scan(attributes: Vec<Box<RawValue>>) -> Scanned {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut scanned = Scanned {
-        wanted: HashMap::new(),
-        repeated: Vec::new(),
-        unscannable: false,
-    };
-    for raw in attributes {
-        let Ok(Obj(KeyOf {
-            key: Member::Is(key),
-        })) = serde_json::from_str(raw.get())
-        else {
-            scanned.unscannable = true;
-            continue;
-        };
-        if !seen.insert(key.clone()) {
-            scanned.repeated.push(key);
-        } else if let Some(known) = Key::ALL.iter().find(|known| known.name() == key) {
-            scanned.wanted.insert(*known, raw);
-        }
-    }
-    scanned
-}
-
-impl Scanned {
-    fn is_repeated(&self, key: Key) -> bool {
-        self.repeated.iter().any(|repeated| repeated == key.name())
-    }
-
-    /// The value of the attribute `key`: none when it is not there.
-    fn value(&self, key: Key) -> Result<Option<Value>, String> {
-        let name = key.name();
-        let Some(raw) = self.wanted.get(&key) else {
-            return Ok(None);
-        };
-        let Obj(attribute) = serde_json::from_str::<Obj<Attribute>>(raw.get())
-            .map_err(|_| format!("`{name}` cannot be read as an attribute with a value"))?;
-        let Obj(any) = attribute
-            .value
-            .ok_or_else(|| format!("`{name}` has no value"))?;
-        let single = any.single().ok_or_else(|| {
-            format!("`{name}` does not hold exactly one value of the encodings known")
-        })?;
-        Ok(Some(single))
-    }
-
-    fn text(&self, key: Key) -> Result<Option<String>, String> {
-        let text = |value: Value| {
-            value
-                .text()
-                .ok_or_else(|| format!("`{}` is not text", key.name()))
-        };
-        self.value(key)?.map(text).transpose()
-    }
-
-    fn integer(&self, key: Key) -> Result<Option<i128>, String> {
-        let number = |value: Value| {
-            value.integer().map_err(|fault| match fault {
-                IntFault::NotWhole => format!("`{}` is not a whole number", key.name()),
-                IntFault::TooLarge => {
-                    format!(
-                        "`{}` is a whole number that does not fit in 64 bits",
-                        key.name()
-                    )
-                }
-            })
-        };
-        self.value(key)?.map(number).transpose()
-    }
-
-    fn count(&self, key: Key) -> Result<Option<u64>, String> {
-        let count = |number: i128| {
-            u64::try_from(number).map_err(|_| {
-                format!(
-                    "`{}` is not a whole number of zero or more that 64 bits can hold",
-                    key.name()
-                )
-            })
-        };
-        self.integer(key)?.map(count).transpose()
-    }
-
-    fn required_count(&self, key: Key) -> Result<u64, String> {
-        self.count(key)?.ok_or_else(|| missing(key))
-    }
-
-    /// The word the attribute `key` holds: none when it is not there.
-    fn word<T>(&self, key: Key, of: fn(&str) -> Result<T, NotAWord>) -> Result<Option<T>, String> {
-        let word = |text: String| {
-            let refused = |why| format!("`{}` cannot be used: {}", key.name(), no_word(why));
-            of(&text).map_err(refused)
-        };
-        self.text(key)?.map(word).transpose()
-    }
-
-    fn required_word<T>(&self, key: Key, of: fn(&str) -> Result<T, NotAWord>) -> Result<T, String> {
-        self.word(key, of)?.ok_or_else(|| missing(key))
-    }
-
-    /// The word the one attribute `key` holds: none when it is not there, is there twice, or holds
-    /// what is no word. Which of these it is makes no difference: it ties nothing, and is counted.
-    fn sole_word<T>(&self, key: Key, of: fn(&str) -> Result<T, NotAWord>) -> Option<T> {
-        if self.is_repeated(key) {
-            return None;
-        }
-        self.word(key, of).ok().flatten()
-    }
-}
-
-fn missing(key: Key) -> String {
-    format!("`{}` is missing", key.name())
-}
-
 // ---- values, checked ----------------------------------------------------
-
-/// The time of a record. A time of zero is one the provider did not know, which is absent.
-fn time_of(raw: Option<&RawValue>) -> Result<Option<Moment>, String> {
-    const WRONG: &str = "`timeUnixNano` is not digits of a count of nanoseconds that 64 bits hold";
-    const TOO_LARGE: &str = "`timeUnixNano` is a whole number that does not fit in 64 bits";
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    let nanos = match integer_of(raw.get()) {
-        Ok(number) if number >= 0 => i64::try_from(number).map_err(|_| TOO_LARGE.to_owned())?,
-        Ok(_) | Err(IntFault::NotWhole) => return Err(WRONG.to_owned()),
-        Err(IntFault::TooLarge) => return Err(TOO_LARGE.to_owned()),
-    };
-    Ok((nanos != 0).then(|| Moment::at(nanos)))
-}
 
 /// The most characters a cost has written out, and the furthest from zero its exponent can be.
 const MOST_COST_TEXT: usize = 256;
@@ -521,7 +194,7 @@ fn usd_from_micros(micros: u64) -> Option<String> {
 struct UnusableCost;
 
 /// The cost the record reports: `cost_usd_micros`, else `cost_usd`, else none.
-fn cost_of(scanned: &Scanned) -> Result<Option<ReportedCost>, UnusableCost> {
+fn cost_of(scanned: &Attributes<Key>) -> Result<Option<ReportedCost>, UnusableCost> {
     let text = match scanned
         .count(Key::CostUsdMicros)
         .map_err(|_| UnusableCost)?
@@ -540,7 +213,7 @@ fn cost_of(scanned: &Scanned) -> Result<Option<ReportedCost>, UnusableCost> {
 }
 
 /// Whether those of [`CHECKED`] that are there have the type stated.
-fn checked(scanned: &Scanned) -> Result<(), String> {
+fn checked(scanned: &Attributes<Key>) -> Result<(), String> {
     for (key, encoding) in CHECKED {
         if encoding == Encoding::Text {
             scanned.text(key)?;
@@ -580,48 +253,34 @@ enum Kind {
     Untied,
 }
 
-/// The reason for an attribute that cannot be scanned.
-const UNSCANNABLE: &str = "an attribute has no key that is text";
-
 /// Reads a record of a resource whose version is of the type known, or `version` says why it is not.
-fn read_record(record: &str, version: &Result<(), String>) -> Result<Kind, String> {
-    let Obj(record) = serde_json::from_str::<Obj<LogRecord>>(record).map_err(|_| {
-        "the record is not a JSON object, or a member of it has an unexpected shape".to_owned()
-    })?;
+fn read_record(record: &RawValue, version: &Result<(), String>) -> Result<Kind, String> {
+    let record = otlp::record(record)?;
     let attributes = record
         .attributes
         .ok_or_else(|| "the record has no attributes, so no `event.name`".to_owned())?;
-    let scanned = scan(attributes);
+    let scanned = Attributes::<Key>::of(&attributes);
 
     // The kind first. Another event is one whatever else it holds.
     if scanned.is_repeated(Key::EventName) {
-        return Err(format!(
-            "`{}` appears more than once",
-            Key::EventName.name()
-        ));
+        return Err(twice(Key::EventName));
     }
     match scanned.text(Key::EventName)?.as_deref() {
         Some(CALL_EVENT) => {}
         Some(TOOL_RESULT_EVENT) => return Ok(asked_of(&scanned)),
         Some(_) => return Ok(Kind::Other),
-        None if scanned.unscannable => return Err(UNSCANNABLE.to_owned()),
+        None if scanned.is_unscannable() => return Err(UNSCANNABLE.to_owned()),
         None => return Err(missing(Key::EventName)),
     }
 
     // The call event: everything it holds must be readable.
-    if scanned.unscannable {
+    if scanned.is_unscannable() {
         return Err(UNSCANNABLE.to_owned());
     }
-    if let Some(repeated) = scanned.repeated.first() {
-        // A key that is not known is not quoted.
-        return Err(
-            match Key::ALL.iter().find(|known| known.name() == repeated) {
-                Some(known) => format!("`{}` appears more than once", known.name()),
-                None => "an attribute key appears more than once".to_owned(),
-            },
-        );
+    if let Some(why) = scanned.why_repeated() {
+        return Err(why);
     }
-    let Some(said) = said_of(&scanned, record.time_unix_nano.as_deref())? else {
+    let Some(said) = said_of(&scanned, record.time.as_deref())? else {
         return Ok(Kind::WithoutId);
     };
     version.clone()?;
@@ -631,7 +290,7 @@ fn read_record(record: &str, version: &Result<(), String>) -> Result<Kind, Strin
 
 /// The tool call a tool result names and the call that asked for it. No other value of the record is
 /// read.
-fn asked_of(scanned: &Scanned) -> Kind {
+fn asked_of(scanned: &Attributes<Key>) -> Kind {
     let tool_call = scanned.sole_word(Key::ToolUseId, ToolCallId::new);
     let call = scanned.sole_word(Key::RequestId, CallId::new);
     match (call, tool_call) {
@@ -641,7 +300,7 @@ fn asked_of(scanned: &Scanned) -> Kind {
 }
 
 /// What a call record says, or none when it has no request id.
-fn said_of(scanned: &Scanned, time: Option<&RawValue>) -> Result<Option<Said>, String> {
+fn said_of(scanned: &Attributes<Key>, time: Option<&RawValue>) -> Result<Option<Said>, String> {
     let Some(call) = scanned.word(Key::RequestId, CallId::new)? else {
         return Ok(None);
     };
@@ -739,15 +398,12 @@ fn said_of(scanned: &Scanned, time: Option<&RawValue>) -> Result<Option<Said>, S
     }))
 }
 
-// ---- one body -----------------------------------------------------------
+// ---- one delivery -------------------------------------------------------
 
 /// Whether the version a resource reports, when it reports one, is of the type known.
-fn version_of(resource: Option<Obj<Resource>>) -> Result<(), String> {
-    let Some(attributes) = resource.and_then(|Obj(resource)| resource.attributes) else {
-        return Ok(());
-    };
-    let scanned = scan(attributes);
-    if scanned.unscannable {
+fn version_of(attributes: &[Box<RawValue>]) -> Result<(), String> {
+    let scanned = Attributes::<Key>::of(attributes);
+    if scanned.is_unscannable() {
         return Err("an attribute of the resource has no key that is text".to_owned());
     }
     if scanned.is_repeated(Key::ServiceVersion) {
@@ -757,54 +413,27 @@ fn version_of(resource: Option<Obj<Resource>>) -> Result<(), String> {
     scanned.text(Key::ServiceVersion).map(|_| ())
 }
 
-/// The `resourceLogs` of a body, or why the body cannot be read as a delivery.
-fn read_body(body: &[u8]) -> Result<Vec<Obj<ResourceLogs>>, String> {
-    // Where it stops being JSON, and no word of what it says.
-    let not_json = |error: &serde_json::Error| {
-        format!(
-            "the body is not valid JSON (it stops being so at column {})",
-            error.column()
-        )
-    };
-    if !opens_an_object(body) {
-        return Err(match serde_json::from_slice::<IgnoredAny>(body) {
-            Ok(_) => "the body is JSON but not an object".to_owned(),
-            Err(error) => not_json(&error),
-        });
-    }
-    match serde_json::from_slice::<Obj<Body>>(body) {
-        Ok(Obj(Body {
-            resource_logs: Some(list),
-        })) => Ok(list),
-        Ok(Obj(Body {
-            resource_logs: None,
-        })) => Err("the body has no `resourceLogs` array".to_owned()),
-        Err(error) if error.is_data() => Err(
-            "`resourceLogs`, or a member below it that holds records, is not of the form expected"
-                .to_owned(),
-        ),
-        Err(error) => Err(not_json(&error)),
+/// A body that cannot be read as a delivery, received at `at`: one unread input, and why.
+pub(crate) fn unread(body: &[u8], why: &str, at: Moment) -> Decoded {
+    let mut telling = Telling::new(Path::Event);
+    telling.unread(body, why, at);
+    Decoded {
+        told: telling.told(),
+        unused: Unused::default(),
+        without_id: 0,
+        untied: 0,
     }
 }
 
-/// Reads one request body of the provider's log export, received at `at`.
-pub fn decode(body: &[u8], at: Moment) -> Decoded {
+/// Reads the resources of one delivery of the provider's log export, received at `at`.
+pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Decoded {
     let mut telling = Telling::new(Path::Event);
     let mut unused = Unused::default();
     let (mut without_id, mut untied) = (0, 0);
-    let resource_logs = read_body(body).unwrap_or_else(|why| {
-        telling.unread(body, &why, at);
-        Vec::new()
-    });
-    for Obj(ResourceLogs {
-        resource,
-        scope_logs,
-    }) in resource_logs
-    {
-        let version = version_of(resource);
-        let scopes = scope_logs.into_iter().flatten();
-        for record in scopes.filter_map(|Obj(scope)| scope.log_records).flatten() {
-            match read_record(record.get(), &version) {
+    for resource in resources {
+        let version = version_of(&resource.attributes);
+        for record in resource.records {
+            match read_record(&record, &version) {
                 Ok(Kind::Call(said)) => {
                     let Said {
                         call,
@@ -838,6 +467,8 @@ pub fn decode(body: &[u8], at: Moment) -> Decoded {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]
@@ -876,27 +507,6 @@ mod tests {
             decimal(&format!("1.{}", "0".repeat(60))).as_deref(),
             Some("1")
         );
-    }
-
-    #[test]
-    fn a_whole_number_is_read_from_a_number_or_from_digits_and_from_nothing_else() {
-        for (raw, number) in [
-            ("5", Ok(5)),
-            ("-5", Ok(-5)),
-            ("\"5\"", Ok(5)),
-            ("\"007\"", Ok(7)),
-            ("18446744073709551615", Ok(i128::from(u64::MAX))),
-            ("5.5", Err(IntFault::NotWhole)),
-            ("5.0", Err(IntFault::NotWhole)),
-            ("\"\"", Err(IntFault::NotWhole)),
-            ("\"-5\"", Err(IntFault::NotWhole)),
-            ("\"5 \"", Err(IntFault::NotWhole)),
-            ("true", Err(IntFault::NotWhole)),
-            ("\"18446744073709551616\"", Err(IntFault::TooLarge)),
-            ("18446744073709551616", Err(IntFault::TooLarge)),
-        ] {
-            assert_eq!(integer_of(raw), number, "{raw}");
-        }
     }
 
     #[test]

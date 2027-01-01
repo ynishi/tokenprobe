@@ -26,6 +26,7 @@ use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::call::{Call, Path as CameBy, ToolUse, Unasked, Unread};
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::seen::Sighting;
+use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{
     AgentKey, CallId, CommitHash, Digest, Moment, PromptId, Reason, SessionId,
@@ -339,6 +340,7 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         &mut self,
         calls: Vec<Call>,
         unasked: Unasked,
+        strands: Vec<Strand>,
         unread: Vec<Unread>,
         read_since: BTreeSet<Digest>,
         seen: BTreeSet<Sighting>,
@@ -365,7 +367,8 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
         if !sessions.is_empty() {
             new.count_asked(&unasked, &self.calls.asked_in(&sessions)?);
         }
-        self.calls.take(calls, unasked, unread, read_since, seen)?;
+        self.calls
+            .take(calls, unasked, strands, unread, read_since, seen)?;
         self.new.add(new);
         Ok(())
     }
@@ -379,6 +382,10 @@ impl<C: CallRepository> CallRepository for Counting<'_, C> {
 
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed> {
         self.calls.sessions()
+    }
+
+    fn strands(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Strand>, RepositoryFailed> {
+        self.calls.strands(sessions)
     }
 
     fn prompts_since(

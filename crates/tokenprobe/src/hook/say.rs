@@ -10,9 +10,9 @@
 //!
 //! The command is the one `setup install` lets the agent of Claude Code run without asking
 //! ([`Labelling::label_command`](crate::labelling::Labelling::label_command)). The words are the same
-//! for every agent; how long they may be, each says ([`Agent::takes`]).
+//! for every agent; how long they may be, each says ([`Hooked::takes`]).
 
-use crate::adapters::Agent;
+use crate::adapters::Hooked;
 use tokenprobe_core::domain::chart::Account;
 use tokenprobe_core::domain::words::PromptId;
 
@@ -55,7 +55,7 @@ const OF_THOSE_BEFORE: &str = "Messages before this one in the session have no a
 /// What the agent is told of a message. `command` gives its label, up to the name of the account;
 /// `before` has the messages before it without an account, each with the command that gives its own.
 pub fn of_a_prompt(
-    agent: Agent,
+    agent: Hooked,
     command: Option<&str>,
     before: &[(PromptId, String)],
     accounts: &[Account],
@@ -96,7 +96,7 @@ fn together<const N: usize>(texts: [Option<String>; N]) -> String {
 }
 
 /// What a subagent is told when it starts.
-pub fn of_a_subagent(agent: Agent, command: Option<&str>, accounts: &[Account]) -> String {
+pub fn of_a_subagent(agent: Hooked, command: Option<&str>, accounts: &[Account]) -> String {
     told(agent, &with_command(OF_A_SUBAGENT, command), accounts)
 }
 
@@ -146,7 +146,7 @@ fn with_command(text: &str, command: Option<&str>) -> String {
 
 /// The text with the accounts: with what belongs to each, by their names alone when that is too
 /// long, and without them when that is too.
-fn told(agent: Agent, opening: &str, accounts: &[Account]) -> String {
+fn told(agent: Hooked, opening: &str, accounts: &[Account]) -> String {
     let listed = |said: Vec<String>| format!("{opening} Accounts: {}.", said.join("; "));
     let fits = |text: &String| agent.takes(text);
     let described = listed(accounts.iter().map(account).collect());

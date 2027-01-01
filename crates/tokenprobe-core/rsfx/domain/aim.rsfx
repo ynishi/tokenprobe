@@ -221,7 +221,7 @@ impl Aims {
                     }
                     false
                 }
-                WhoAsked::Unknown(_) => false,
+                WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_) => false,
             };
             if !has_a_row {
                 aims.of_no_call.insert(tool_call.clone(), scope.worked_on_by(tool_call));
@@ -443,7 +443,7 @@ mod tests {
             let call = match scope.who_asked(tool_call) {
                 WhoAsked::Call(id) => scope.call(id),
                 WhoAsked::Run(_) => None,
-                WhoAsked::Unknown(why) => panic!("{tool_call}: {why:?}"),
+                other @ (WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)) => panic!("{tool_call}: {other:?}"),
             };
             let of = call.map(|settled| (settled, &served[&settled.whole.id]));
             (tool_call.to_string(), aims.of_tool_call(tool_call, of))

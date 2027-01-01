@@ -296,8 +296,9 @@ fn span<'a>(
         ),
     }
     match &whole.run {
-        Run::Main => attributes.add(&[Field::Run], text("tokenprobe.run", "main")),
-        Run::Agent { id, name } => {
+        Err(_) => attributes.add(&[Field::Run], text("tokenprobe.run", "untold")),
+        Ok(Run::Main) => attributes.add(&[Field::Run], text("tokenprobe.run", "main")),
+        Ok(Run::Agent { id, name }) => {
             attributes.add(&[Field::Run], text("tokenprobe.run", "agent"));
             attributes.add(&[Field::Run], text("tokenprobe.run.agent_id", id.as_str()));
             let name = name

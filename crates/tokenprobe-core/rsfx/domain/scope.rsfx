@@ -15,6 +15,10 @@
 //! else the run it is told to be asked for in ─> Run       two of them ──> Unknown
 //! else ───────────────────────────────────────> Unknown
 //! ```
+//!
+//! A run that was told by a strand and cannot be said is `Unplaced`, with the reason: it is not the
+//! session itself, and not unseen. A tool call can also be known to its client by another id
+//! (`Scope::meant_by`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +27,7 @@ use super::label::{Placed, Subject};
 use super::seen::{RunKey, Sightings, Stood};
 use super::subagent::{Parent, Subagent};
 use super::told::{Told, Unsure};
-use super::words::{AgentKey, CallId, CommitHash, PromptId, SessionId, ToolCallId, ToolName};
+use super::words::{AgentKey, CallId, ClientName, CommitHash, PromptId, SessionId, ToolCallId, ToolName};
 
 /// A call with what it comes to, and where it was made, worked out once.
 #[derive(Clone, Debug)]
@@ -46,11 +50,14 @@ pub struct Scope {
     /// The tool calls the calls of each run asked for, and those the run asked for by no call that is
     /// known.
     asked_in: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
+    /// The tool calls each other id is said to be a name of.
+    named: BTreeMap<ToolCallId, Told<ToolCallId>>,
 }
 
 /// Who asked for a tool call: the one answer the way up, the rows, the work and the labels read.
+/// `Unplaced`: a run asked for it, and which one cannot be said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WhoAsked<'a> { Call(&'a CallId), Run(&'a AskedIn), Unknown(Unsure) }
+pub enum WhoAsked<'a> { Call(&'a CallId), Run(&'a AskedIn), Unplaced { client: Option<&'a ClientName>, why: Unsure }, Unknown(Unsure) }
 
 /// What was told, or the reason of the one who asks for each way there is none.
 pub(super) fn told_or<T, W>(told: Result<T, Unsure>, not_seen: W, disputed: W) -> Result<T, W>
@@ -196,6 +203,9 @@ impl Scope {
         let sessions: BTreeSet<&SessionId> = call.statements().map(|said| &said.session).collect();
         for (tool_call, used) in call.tool_calls() {
             self.asked.entry(tool_call.clone()).or_default().say(call.id().clone());
+            for name in used.every_name().each() {
+                self.named.entry(name.clone()).or_default().say(tool_call.clone());
+            }
             // A copy of the response in another session tells of the subagents of that one.
             for (session, agent) in sessions.iter().flat_map(|session| used.messaged().iter().map(move |to| (session, to))) {
                 let key = AgentKey { session: (*session).clone(), agent: agent.clone() };
@@ -218,10 +228,12 @@ impl Scope {
     /// has said which it asked for.
     fn takes_runs(&mut self) {
         let (mut asked, mut sent) = (Vec::new(), Vec::new());
+        let mut named = Vec::new();
         for (tool_call, used) in self.unasked.tool_calls() {
             if let WhoAsked::Run(by) = self.who_asked(tool_call) {
                 asked.push((run_asking(by), tool_call.clone()));
             }
+            named.extend(used.every_name().each().map(|name| (name.clone(), tool_call.clone())));
             // Also of one that is told two ways: that it is not chosen between is said where it is
             // asked who sent it.
             for (by, to) in used.everywhere_asked().each().flat_map(|by| used.messaged().iter().map(move |to| (by, to))) {
@@ -233,6 +245,9 @@ impl Scope {
         }
         for (to, tool_call) in sent {
             self.messages.entry(to).or_default().insert(tool_call);
+        }
+        for (name, tool_call) in named {
+            self.named.entry(name).or_default().say(tool_call);
         }
     }
 
@@ -253,20 +268,38 @@ impl Scope {
     }
 
     /// Who asked for the tool call. A run is looked at only when no call is named; where two are named
-    /// on either step, none is taken.
+    /// on either step, none is taken. A run that cannot be said is told from none that is asked.
     pub fn who_asked(&self, tool_call: &ToolCallId) -> WhoAsked<'_>
         ensures !matches!(result, WhoAsked::Run(_)) || self.asked_by(tool_call) == Err(Unsure::NotSeen)
         ensures !matches!(result, WhoAsked::Unknown(Unsure::NotSeen)) || self.asked_by(tool_call) == Err(Unsure::NotSeen)
+        ensures !matches!(result, WhoAsked::Unplaced { .. }) || self.asked_by(tool_call) == Err(Unsure::NotSeen)
     {
         match self.asked_by(tool_call) {
             Ok(call) => WhoAsked::Call(call),
             Err(Unsure::Disputed) => WhoAsked::Unknown(Unsure::Disputed),
-            Err(Unsure::NotSeen) => match self.unasked.tool_calls().get(tool_call).map(ToolUse::place_asked) {
-                Some(Ok(asked)) => WhoAsked::Run(asked),
-                Some(Err(unsure)) => WhoAsked::Unknown(unsure),
-                None => WhoAsked::Unknown(Unsure::NotSeen),
-            },
+            Err(Unsure::NotSeen) => {
+                let Some(used) = self.unasked.tool_calls().get(tool_call) else { return WhoAsked::Unknown(Unsure::NotSeen) };
+                if let Some(why) = used.unplaced() {
+                    return WhoAsked::Unplaced { client: used.client_on(), why };
+                }
+                match used.place_asked() {
+                    Ok(asked) => WhoAsked::Run(asked),
+                    Err(unsure) => WhoAsked::Unknown(unsure),
+                }
+            }
         }
+    }
+
+    /// The tool call an id means: the one that has it, else the one its client knows by it. Two that
+    /// are known by one are not chosen between.
+    pub fn meant_by(&self, id: &ToolCallId) -> Result<&ToolCallId, Unsure>
+        ensures result.is_err() || self.tool_calls().any(|one| Ok(one) == result)
+    {
+        let own = self.asked.get_key_value(id).map(|(own, _)| own);
+        if let Some(own) = own.or_else(|| self.unasked.tool_calls().get_key_value(id).map(|(own, _)| own)) {
+            return Ok(own);
+        }
+        self.named.get(id).map_or(Err(Unsure::NotSeen), Told::one)
     }
 
     /// The call that asked for the tool call; that two are named is told from that none is.
@@ -339,6 +372,8 @@ impl Scope {
         for id in self.tool_calls() {
             subjects.extend([Subject::ToolCall(id.clone()), Subject::MadeWith(id.clone())]);
         }
+        // A label can be given with another id its client knows a tool call by.
+        subjects.extend(self.named.keys().map(|name| Subject::MadeWith(name.clone())));
         let mut agents: Vec<AgentKey> = Vec::new();
         for settled in self.calls.values() {
             subjects.insert(Subject::Call(settled.whole.id.clone()));
@@ -404,7 +439,8 @@ fn run_asking(asked: &AskedIn) -> RunKey {
 fn run_of(call: &Call, whole: &Whole) -> Option<RunKey> {
     let own = call.statements().filter(|said| said.session == whole.session && said.run == Run::Main);
     let prompts: Told<&PromptId> = own.filter_map(|said| said.prompt.as_ref()).collect();
-    let within = placed(&whole.run, prompts.agreed().copied())?;
+    let Ok(run) = &whole.run else { return None };
+    let within = placed(run, prompts.agreed().copied())?;
     Some(RunKey { session: whole.session.clone(), within })
 }
 
@@ -700,6 +736,8 @@ fn prop_who_asked_is_the_same_in_any_order(told: Vec<u8>) -> bool
             WhoAsked::Call(call) => (Some(call.clone()), None, None),
             WhoAsked::Run(asked) => (None, Some(asked.by.clone()), None),
             WhoAsked::Unknown(unsure) => (None, None, Some(unsure)),
+            // No strand is told here.
+            other @ WhoAsked::Unplaced { .. } => panic!("{other:?}"),
         };
         (who, scope.tool_of(&id).cloned())
     };

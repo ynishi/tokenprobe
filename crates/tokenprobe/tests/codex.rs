@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokenprobe::adapters::codex::hook::LIMIT;
-use tokenprobe::adapters::{Agent, Repos, UnreadBefore};
+use tokenprobe::adapters::{Recorded, Repos, UnreadBefore};
 use tokenprobe::records::{Following, ReadOn, Records, read_file};
 use tokenprobe_core::domain::words::{Moment, SessionId, ToolCallId};
 use tokenprobe_core::ports::LabelRepository;
@@ -465,8 +465,8 @@ fn neither_the_order_of_the_lines_nor_the_pieces_change_what_a_record_tells() {
     let mut last = None;
     for end in 1..=lines.len() {
         write(&place, "grows/sessions", &name(CHILD), &lines[..end]);
-        let mut records = Records::below(Agent::Codex, place.join("grows"));
-        let looked = records.of(Agent::Codex, &SessionId::new(SESSION).unwrap());
+        let mut records = Records::below(Recorded::Codex, place.join("grows"));
+        let looked = records.of(Recorded::Codex, &SessionId::new(SESSION).unwrap());
         let [found] = looked.found.as_slice() else {
             panic!("one record");
         };
@@ -662,8 +662,8 @@ fn each_file_of_a_thread_is_a_record_and_keeps_its_name_when_it_is_moved() {
     write(&place, "sessions", "rollout-notes.jsonl", &main_record());
     write(&place, "sessions", "history.jsonl", &main_record());
     let found = |session: &str| {
-        let mut records = Records::below(Agent::Codex, place.clone());
-        let looked = records.of(Agent::Codex, &SessionId::new(session).unwrap());
+        let mut records = Records::below(Recorded::Codex, place.clone());
+        let looked = records.of(Recorded::Codex, &SessionId::new(session).unwrap());
         let names = looked.found.iter().map(|one| one.of.clone());
         names.collect::<Vec<_>>()
     };

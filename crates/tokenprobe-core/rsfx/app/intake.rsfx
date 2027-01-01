@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domain::call::{Call, Came, Unasked, Unread};
 use crate::domain::seen::Sighting;
+use crate::domain::strand::Strand;
 use crate::domain::subagent::Subagent;
 use crate::domain::words::{AgentKey, CallId, Digest, PromptId};
 use crate::ports::{CallRepository, SubagentRepository};
@@ -19,6 +20,8 @@ pub struct Told {
     pub calls: Vec<Call>,
     /// Of tool calls, where it does not say which call asked for them.
     pub unasked: Unasked,
+    /// Of strands: ids of runs that say which session and which run only together.
+    pub strands: Vec<Strand>,
     /// Of subagents.
     pub subagents: Vec<Subagent>,
     /// What could not be read of it.
@@ -34,8 +37,30 @@ impl Told {
     pub fn is_empty(&self) -> bool
         with {}
     {
-        let Told { calls, unasked, subagents, unread, read_since, seen } = self;
-        calls.is_empty() && unasked.is_empty() && subagents.is_empty() && unread.is_empty() && read_since.is_empty() && seen.is_empty()
+        let Told { calls, unasked, strands, subagents, unread, read_since, seen } = self;
+        calls.is_empty() && unasked.is_empty() && strands.is_empty() && subagents.is_empty() && unread.is_empty() && read_since.is_empty() && seen.is_empty()
+    }
+
+    /// Takes in what another part of the same source tells. Nothing is joined here that
+    /// [`take`] joins: two of one id stay two until then.
+    pub fn join(&mut self, other: Told)
+        with {}
+        ensures self.calls.len() == old(self.calls.len() + other.calls.len())
+        ensures self.subagents.len() == old(self.subagents.len() + other.subagents.len())
+        ensures self.strands.len() == old(self.strands.len() + other.strands.len())
+        ensures self.unread.len() == old(self.unread.len() + other.unread.len())
+        ensures self.unasked.is_empty() == old(self.unasked.is_empty() && other.unasked.is_empty())
+        ensures self.read_since.is_superset(&old(other.read_since.clone()))
+        ensures self.seen.is_superset(&old(other.seen.clone()))
+    {
+        let Told { calls, unasked, strands, subagents, unread, read_since, seen } = other;
+        self.calls.extend(calls);
+        self.unasked.join(unasked);
+        self.strands.extend(strands);
+        self.subagents.extend(subagents);
+        self.unread.extend(unread);
+        self.read_since.extend(read_since);
+        self.seen.extend(seen);
     }
 }
 
@@ -60,7 +85,7 @@ pub fn take(told: Told) -> Result<Taken, Stopped>
     with { mut CallRepository[2], mut SubagentRepository[1] }
     ensures result.as_ref().map_or(true, |taken| taken.differing <= taken.new + taken.joined + taken.again)
 {
-    let Told { calls, unasked, subagents, unread, read_since, seen } = told;
+    let Told { calls, unasked, strands, subagents, unread, read_since, seen } = told;
     let mut each: BTreeMap<CallId, Call> = BTreeMap::new();
     for call in calls {
         match each.get_mut(call.id()) {
@@ -78,7 +103,7 @@ pub fn take(told: Told) -> Result<Taken, Stopped>
     let taken = count(&held, &each);
     // The subagents first: a call of one then never stands without what is told of its start.
     SubagentRepository::take(subagents)?;
-    CallRepository::take(each.into_values().collect(), unasked, unread, read_since, seen)?;
+    CallRepository::take(each.into_values().collect(), unasked, strands, unread, read_since, seen)?;
     Ok(taken)
 }
 

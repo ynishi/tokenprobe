@@ -1,0 +1,187 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798778623908,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5935bc2f803c2333e1734005a2b0eb42f3a1e6c4",
+      "hash": "sha256:4e3a10636466b1732b253245077fb49898d5e5374691cbe938596f0d31292937",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa1558615df"
+    },
+    {
+      "address": "cdcdb4cc608f73b3316806ba29924af086d5e265",
+      "hash": "sha256:b30dc8ae58fe78c33261856b2af3eda9868a80de558b639d813ca99bb17fb933",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa45c6915c6"
+    },
+    {
+      "address": "36cb74fab1ddd3698b7a118f5a39468f04031da4",
+      "hash": "sha256:ad0925945fdf76250c9e693eb03b4273c3466974025dc74f299803ba2484837b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa7cb84213d"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "b614013420a3d7709de97ffaba75c58a17a7e7e1",
+      "hash": "sha256:e702ba1cc582b72ebb4c47602f14c6685b73ff7fceb31524691fd7549225dca6",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "43"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb023cc2f849"
+    },
+    {
+      "address": "1e36e7c79d7f5222c7c27bbdc79069f6e5ffd561",
+      "hash": "sha256:29a52dcb80adc359e1963609a9735463de419a2680c7188743ccd9b2ad712e66",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "49"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0842400d0e"
+    },
+    {
+      "address": "b7684c1b348c38d5192b7b8cc65368c02cee1c68",
+      "hash": "sha256:0cdda4da989cbbd42148872bbf89de5ba9331725739d7e06877a6d198b0f0df5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "57"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb104ebce11a"
+    },
+    {
+      "address": "7edbd36130229507ceee5aa9c4e78a19d1e4dc81",
+      "hash": "sha256:053993d6a91260bef5462fa438cc0589f9b3e6dcf3e6ee050b29df8c9dfa716f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "58"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb118c680351"
+    },
+    {
+      "address": "abd88f9eb7a1e606ef3322f5731ee3437255fd29",
+      "hash": "sha256:b88d489d49e6ef0cd4834e6c92ebdc356db4c6b2e6f3e9543f724ef6382bb31f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "59"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb12f9c9ac23"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2cf8f-987e-7007-8d08-01be544a5d27",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Reviewed by an agent that did not write it, its findings put right, and the events and labels seen at work with the client itself",
+  "revision": "117c76f277f58892d18a3df578e7fee207d52a63",
+  "seen": "sha256:a5e401e20cf10d17d379e152a9d350cf970f29b553b445cab4615eade12987bb",
+  "seen_address": "99a596f6178a05c0ed7ba3eb380a770163d9aeda",
+  "subject": "01a2cf7d-07ab-72ed-b98d-b45e5c348e32",
+  "v": 1,
+  "verb": "approve"
+}

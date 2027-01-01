@@ -89,8 +89,8 @@ use walk::{Chain, FileShape, Found, Shape, Start, Walks};
 pub(crate) use site::{repo_of, worktree_in};
 
 use crate::adapters::claude_code::facts::{Telling, UnreadBefore, Unused, count};
-use crate::adapters::claude_code::json::Member;
 use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::wire::json::Member;
 
 /// Why a source could not be read.
 #[derive(Debug, thiserror::Error)]

@@ -19,14 +19,17 @@
 //!   ([`AskedIn`]). That is a fact beside the call and never one in its place: `scope` alone says which
 //!   of the two counts.
 //! - What a call was for and what it cost is told by an event alone.
+//! - A source that tells the run by a strand (`strand`) says so of a call ([`OnStrand`]) and of a tool
+//!   call ([`AskedOn`]). Both are kept as told; `Call::settled` and `Unasked::settled` say which
+//!   session and run they are of, or why that cannot be said, and neither is kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::told::{Told, Unsure};
 use super::words::{
     AgentId, AgentKey, AgentName, BranchName, CallId, ClientName, CommitHash, Digest, Model, Moment, PromptId,
-    ProviderName, Purpose, Reason, RepoName, ReportedCost, SessionId, SkillName, ToolCallId, ToolName, TurnId,
-    WorktreeName,
+    ProviderName, Purpose, Reason, RepoName, ReportedCost, SessionId, SkillName, StrandId, ToolCallId, ToolName,
+    TurnId, WorktreeName,
 };
 
 /// The tokens of a call, in four kinds that do not overlap.
@@ -89,6 +92,18 @@ pub enum Answers {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AskedIn { pub session: SessionId, pub client: Option<ClientName>, pub by: Asker }
 
+/// A go of a run, by the id the provider gives the run in all it tells of it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OnStrand { pub strand: StrandId, pub turn: TurnId }
+
+/// The same of a tool call, with the client that told it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AskedOn { pub on: OnStrand, pub client: Option<ClientName> }
+
+/// Which run of which session a strand is, or why that cannot be said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stands { Itself(SessionId), Under(AgentKey), Undecided(Unsure) }
+
 /// The run that asked for a tool call, and its go: that of the session itself is its prompt.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Asker { Main(PromptId), Agent { id: AgentId, turn: TurnId } }
@@ -129,6 +144,11 @@ pub struct ToolUse {
     worked_on: BTreeSet<WorkPlace>,
     sent_to: BTreeSet<AgentId>,
     asked_in: Told<AskedIn>,
+    asked_on: Told<AskedOn>,
+    /// Other ids its client knows it by.
+    known_as: Told<ToolCallId>,
+    /// Why it cannot be said which run asked for it. Worked out with the strands, and never kept.
+    unplaced: Option<Unsure>,
 }
 
 /// What is told of tool calls by sources that do not say which call asked for them: the commits they
@@ -147,6 +167,10 @@ pub struct Call {
     ran: BTreeSet<Ran>,
     notices: BTreeSet<Notice>,
     tool_calls: BTreeMap<ToolCallId, ToolUse>,
+    /// The go of a strand it was made on, as each source says it: none of one that names no strand.
+    on: Told<Option<OnStrand>>,
+    /// Why it cannot be said which run it is of. Worked out with the strands, and never kept.
+    unplaced: Option<Unsure>,
 }
 
 /// Which paths told of a call.
@@ -168,7 +192,8 @@ pub enum Difference {
 pub struct Whole {
     pub id: CallId,
     pub session: SessionId,
-    pub run: Run,
+    /// The run, or why it cannot be said; then `session` is the one the call names.
+    pub run: Result<Run, Unsure>,
     /// The prompt its line names. Of a subagent it is NOT the one the call served: `route` alone
     /// may read this field (`#[seal_fields]`), and everything else asks `route`.
     pub carried_prompt: Option<PromptId>,
@@ -297,6 +322,27 @@ impl Unasked {
     #[no_contract = "the value as it is held, to say more of it"]
     pub fn tells_of(&mut self, id: ToolCallId) -> &mut ToolUse { self.tool_calls.entry(id).or_default() }
 
+    /// The tool call was asked for on that strand; to say more of it.
+    pub fn asked_on(&mut self, id: ToolCallId, by: AskedOn) -> &mut ToolUse
+        ensures result.asked_on.one() != Err(Unsure::NotSeen)
+    {
+        let tool = self.tells_of(id);
+        tool.asked_on.say(by);
+        tool
+    }
+
+    /// What is told by strands, said as where each tool call was asked for. What was told stays, and
+    /// what cannot be said is put beside it as the reason.
+    pub(super) fn settled(self, strands: impl Fn(&StrandId) -> Stands) -> Unasked
+        ensures result.tool_calls.len() == old(self.tool_calls.len())
+    {
+        let mut settled = self;
+        for tool in settled.tool_calls.values_mut() {
+            tool.settle(&strands);
+        }
+        settled
+    }
+
     /// Takes out what is told here of the tool calls the other one tells of.
     pub fn taken_of(&mut self, other: &Unasked) -> Unasked
         ensures other.tool_calls.keys().all(|id| !self.tool_calls.contains_key(id))
@@ -417,6 +463,52 @@ impl ToolUse {
     #[no_contract = "`Told::one` has the contract"]
     pub(super) fn place_asked(&self) -> Result<&AskedIn, Unsure> { self.asked_in.one() }
 
+    /// Its client knows it by this id too.
+    #[no_contract = "it takes a fact in; `Told::say` has the contract"]
+    pub fn known_as(&mut self, name: ToolCallId) { self.known_as.say(name); }
+
+    /// Every go of a strand it is said to have been asked for on, for the repository.
+    #[no_contract = "the values as they are held"]
+    pub fn every_strand(&self) -> &Told<AskedOn> { &self.asked_on }
+
+    /// Every other id it is said to be known by, for the repository.
+    #[no_contract = "the values as they are held"]
+    pub fn every_name(&self) -> &Told<ToolCallId> { &self.known_as }
+
+    /// Why it cannot be said which run asked for it, when a strand it was asked for on is not settled.
+    #[no_contract = "a field as it is"]
+    pub(super) fn unplaced(&self) -> Option<Unsure> { self.unplaced }
+
+    /// The client that told of it on a strand, when all that name one name the same.
+    pub(super) fn client_on(&self) -> Option<&ClientName>
+        ensures result.is_none() || !matches!(self.asked_on.one(), Err(Unsure::NotSeen))
+    {
+        let mut named: Option<&ClientName> = None;
+        for client in self.asked_on.each().filter_map(|asked| asked.client.as_ref()) {
+            if named.is_some_and(|held| held != client) {
+                return None;
+            }
+            named = Some(client);
+        }
+        named
+    }
+
+    fn settle(&mut self, strands: &impl Fn(&StrandId) -> Stands) {
+        let named: BTreeSet<&StrandId> = self.asked_on.each().map(|asked| &asked.on.strand).collect();
+        let several = named.len() > 1;
+        for AskedOn { on, client } in self.asked_on.each() {
+            let (session, by) = match strands(&on.strand) {
+                Stands::Itself(session) => (session, Asker::Main(PromptId::of_turn(&on.turn))),
+                Stands::Under(key) => (key.session, Asker::Agent { id: key.agent, turn: on.turn.clone() }),
+                Stands::Undecided(why) => {
+                    self.unplaced = reason(self.unplaced, Some(if several { Unsure::Disputed } else { why }));
+                    continue;
+                }
+            };
+            self.asked_in.say(AskedIn { session, client: client.clone(), by });
+        }
+    }
+
     fn join(&mut self, other: ToolUse)
         ensures self.made.len() >= old(self.made.len())
     {
@@ -427,6 +519,9 @@ impl ToolUse {
         self.worked_on.extend(other.worked_on);
         self.sent_to.extend(other.sent_to);
         self.asked_in.join(other.asked_in);
+        self.asked_on.join(other.asked_on);
+        self.known_as.join(other.known_as);
+        self.unplaced = reason(self.unplaced, other.unplaced);
     }
 }
 
@@ -443,7 +538,91 @@ impl Call {
             ran: BTreeSet::new(),
             notices: BTreeSet::new(),
             tool_calls: BTreeMap::new(),
+            on: Told::default(),
+            unplaced: None,
         }
+    }
+
+    /// An event of a client that tells the run by a strand names the strand and the go of it that
+    /// made the call, or does not.
+    pub fn made_on(&mut self, on: Option<OnStrand>)
+        ensures self.strand().is_some()
+    { self.on.say(on); }
+
+    /// Every go of a strand it is said to have been made on, for the repository: also that none was
+    /// named.
+    #[no_contract = "the values as they are held"]
+    pub fn every_strand(&self) -> &Told<Option<OnStrand>> { &self.on }
+
+    /// The one strand it was made on, with each go of it that is named; none of a call whose run is
+    /// told without one. An event that names none disputes none that does. Strands are counted, and
+    /// not their goes, as for a tool call: two goes of one strand are one run.
+    fn strand(&self) -> Option<Result<(&StrandId, BTreeSet<&TurnId>), Unsure>> {
+        self.on.each().next()?;
+        let named = || self.on.each().filter_map(Option::as_ref);
+        let mut strands: BTreeSet<&StrandId> = named().map(|on| &on.strand).collect();
+        Some(match (strands.pop_first(), strands.is_empty()) {
+            (Some(strand), true) => Ok((strand, named().map(|on| &on.turn).collect())),
+            (Some(_), false) => Err(Unsure::Disputed),
+            (None, _) => Err(Unsure::NotSeen),
+        })
+    }
+
+    /// The call as the run its strand is. Of the session itself its go is the prompt; of a subagent
+    /// the statements of its own session become those of the subagent in that of the whole; where that
+    /// cannot be said they stay, and the reason stands beside them. Of two goes neither is chosen:
+    /// the session itself says the call in each, so that it has no prompt and says that they differ,
+    /// and a subagent answers both, which is a dispute.
+    pub(super) fn settled(self, strands: impl Fn(&StrandId) -> Stands) -> Call
+        ensures *result.id() == old(self.id().clone())
+        ensures !old(self.strand().is_none()) || result == old(self.clone())
+        ensures result.whole().is_none_or(|whole| whole.run.is_err() == result.unplaced.is_some())
+    {
+        let mut call = self;
+        let (strand, turns) = match call.strand() {
+            None => return call,
+            Some(Err(why)) => {
+                call.unplaced = Some(why);
+                return call;
+            }
+            Some(Ok((strand, turns))) => {
+                (strand.clone(), turns.into_iter().cloned().collect::<Vec<TurnId>>())
+            }
+        };
+        match strands(&strand) {
+            Stands::Itself(session) => {
+                call.restated(|said| {
+                    if said.session != session || said.run != Run::Main || said.prompt.is_some() {
+                        return vec![said];
+                    }
+                    let in_each = turns.iter().map(|turn| {
+                        Statement { prompt: Some(PromptId::of_turn(turn)), ..said.clone() }
+                    });
+                    in_each.collect()
+                });
+            }
+            Stands::Under(key) => {
+                call.restated(|mut said| {
+                    if said.session.as_str() == key.agent.as_str() && said.run == Run::Main {
+                        said.session = key.session.clone();
+                        said.run = Run::Agent { id: key.agent.clone(), name: None };
+                        said.prompt = None;
+                    }
+                    vec![said]
+                });
+                for turn in turns {
+                    call.answered(key.clone(), Answers::OfTurn(turn));
+                }
+            }
+            Stands::Undecided(why) => call.unplaced = Some(why),
+        }
+        call
+    }
+
+    /// Each statement as `change` makes it, which can be more than one.
+    fn restated(&mut self, change: impl Fn(Statement) -> Vec<Statement>) {
+        let changed = std::mem::take(&mut self.said).into_iter().flat_map(change);
+        self.said = changed.collect();
     }
 
     /// A path told of it.
@@ -488,8 +667,10 @@ impl Call {
         covers result == Came::Joined
         covers result == Came::Again
     {
-        let Call { id: _, said, answers, sites, ran, notices, tool_calls } = other;
+        let Call { id: _, said, answers, sites, ran, notices, tool_calls, on, unplaced } = other;
         let came = self.receives(&said);
+        self.on.join(on);
+        self.unplaced = reason(self.unplaced, unplaced);
         self.said.extend(said);
         for (of, told) in answers {
             self.answers.entry(of).or_default().join(told);
@@ -599,7 +780,10 @@ impl Call {
         Some(Whole {
             id: self.id.clone(),
             session: base.session.clone(),
-            run: base.run.named_by(&of_session),
+            run: match self.unplaced {
+                Some(why) => Err(why),
+                None => Ok(base.run.named_by(&of_session)),
+            },
             carried_prompt: prompt_of(&prompts, base.path()),
             model: first(&of_session, |one| one.model.as_ref()),
             purpose: first(&of_session, Statement::purpose),
@@ -674,6 +858,14 @@ impl Run {
                 Run::Agent { id: id.clone(), name: name.as_ref().or(said).cloned() }
             }
         }
+    }
+}
+
+/// Why a thing cannot be said, of two that each may say why: two reasons that differ are a dispute.
+fn reason(one: Option<Unsure>, other: Option<Unsure>) -> Option<Unsure> {
+    match (one, other) {
+        (Some(one), Some(other)) if one != other => Some(Unsure::Disputed),
+        (one, other) => one.or(other),
     }
 }
 
@@ -991,7 +1183,7 @@ mod tests {
         let copy = |input: u64| in_agent(said(Path::Record, "s", input));
         for path in [Path::Record, Path::Event] {
             let made = with_copy(&[said(path, "s", 9), copy(2)]);
-            assert_eq!(made.run, Run::Main);
+            assert_eq!(made.run, Ok(Run::Main));
             assert!(matches!(made.differences.as_slice(), [Difference::Tokens(_)]));
             // Two records are not chosen between; an event comes before a record.
             assert_eq!(made.tokens.is_none(), path == Path::Record);
@@ -999,10 +1191,10 @@ mod tests {
         let made = with_copy(&[said(Path::Event, "s", 1), copy(1)]);
         assert_eq!((made.paths, made.differences), (Paths::Both, Vec::new()));
         // Nothing else was received: the copy is all there is.
-        assert_eq!(with_copy(&[copy(1)]).run, copy(1).run);
+        assert_eq!(with_copy(&[copy(1)]).run, Ok(copy(1).run));
         // An event of the subagent is no copy.
         let made = with_copy(&[in_agent(said(Path::Event, "s", 1)), said(Path::Record, "s", 1)]);
-        assert_eq!(made.run, copy(1).run);
+        assert_eq!(made.run, Ok(copy(1).run));
     }
 
     fn says_prompts(made: &Whole) -> bool {
@@ -1061,7 +1253,7 @@ mod tests {
         let event = Statement { run: run(None), ..said(Path::Event, "s", 1) };
         let record = Statement { run: run(explore()), ..said(Path::Record, "s", 1) };
         let made = whole(&[event, record]);
-        assert_eq!((made.run, made.differences), (run(explore()), Vec::new()));
+        assert_eq!((made.run, made.differences), (Ok(run(explore())), Vec::new()));
     }
 
     #[test]

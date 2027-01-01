@@ -21,15 +21,16 @@ use super::label::{Label, Subject};
 use super::price::{Absent, Amount, PriceTable, Sound, Spent, REPORTED};
 use super::provided;
 use super::reading::Reading;
-use super::route::{asker_started_by, carried, lineage, served, served_in, started_by, Served};
+use super::route::{asker_started_by, carried, lineage, served, served_in, started_by, without_a_run, Served};
+use super::told::Unsure;
 use super::rules::{Field, Observed, OfRun, When};
 use super::ruling::{Gives, Ruling, Verdict};
 use super::scope::{Scope, Settled, WhoAsked};
 use super::standing::Standing;
 use super::tag::Tag;
 use super::words::{
-    AccountAt, AccountId, AccountName, CallId, ChartId, GroupName, LabelId, LineId, Moment, PromptId, ReportedCost,
-    RuleName, RulesId, ToolCallId, ToolName, Writer,
+    AccountAt, AccountId, AccountName, CallId, ChartId, ClientName, GroupName, LabelId, LineId, Moment, PromptId,
+    ReportedCost, RuleName, RulesId, ToolCallId, ToolName, Writer,
 };
 
 /// Everything the rows are made with that is not a call: read once, and small however long the
@@ -102,6 +103,8 @@ pub enum AskedBy {
     Call { whole: Whole, served: Served, started_by: Option<ToolCallId> },
     /// A run, and it is not said by which of its calls.
     Run { asked: AskedIn, served: Served, started_by: Option<ToolCallId> },
+    /// A run, and it cannot be said which.
+    Unplaced { client: Option<ClientName>, why: Unsure, served: Served },
     Unknown,
 }
 
@@ -206,7 +209,7 @@ impl Making<'_> {
         // That no call, or more than one, is told to have asked for it is `Why::NoCall`.
         let call = match who {
             WhoAsked::Call(call) => self.scope.call(call),
-            WhoAsked::Run(_) | WhoAsked::Unknown(_) => None,
+            WhoAsked::Run(_) | WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_) => None,
         };
         let asked_by = call.map(|settled| (settled, self.served(settled)));
         let of = asked_by.as_ref().map(|(settled, served)| (*settled, served));
@@ -221,6 +224,9 @@ impl Making<'_> {
             (None, WhoAsked::Run(asked)) => {
                 let started_by = asker_started_by(self.scope, asked).cloned();
                 AskedBy::Run { asked: asked.clone(), served: served_in(self.scope, asked), started_by }
+            }
+            (None, WhoAsked::Unplaced { client, why }) => {
+                AskedBy::Unplaced { client: client.cloned(), why, served: without_a_run(why) }
             }
             (None, WhoAsked::Call(_) | WhoAsked::Unknown(_)) => AskedBy::Unknown,
         };
@@ -244,7 +250,7 @@ impl Making<'_> {
         let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
         for subject in &on {
             for (tag, label) in self.standing.tags(subject) {
-                tags.entry(tag.clone()).or_default().insert(by_label(label, subject, served));
+                tags.entry(tag.clone()).or_default().insert(by_label(self.scope, label, subject, served));
             }
         }
         if let Placed::Given { named, source, .. } = &placed {
@@ -276,7 +282,7 @@ impl Making<'_> {
         if let Some((subject, named, label)) = self.standing.account(on) {
             // It decides also when the chart in use cannot tell its account: another one would say
             // something it was given over.
-            let source = by_label(label, subject, of.map(|(_, served)| served));
+            let source = by_label(self.scope, label, subject, of.map(|(_, served)| served));
             return self.given(named, source).unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
         }
         let Some((settled, _)) = of else { return Placed::Unlabelled(Why::NoCall) };
@@ -284,8 +290,9 @@ impl Making<'_> {
         let placed = ruling.placed();
         let whole = &settled.whole;
         let run = match &whole.run {
-            Run::Main => OfRun::Main,
-            Run::Agent { name, .. } => OfRun::Agent(name.as_ref()),
+            Ok(Run::Main) => OfRun::Main,
+            Ok(Run::Agent { name, .. }) => OfRun::Agent(name.as_ref()),
+            Err(Unsure::NotSeen | Unsure::Disputed) => OfRun::Untold,
         };
         let seen = Observed { model: whole.model.as_ref(), run, purpose: whole.purpose.as_ref() };
         let why = match ruling.says(&seen) {
@@ -330,7 +337,7 @@ fn subjects(scope: &Scope, settled: &Settled, served: &Served) -> Vec<Subject> {
 
 /// The label as the source of a row, as sure there as it is and no surer than the way it came by.
 /// `on` is what it holds on: a label given with a tool call keeps that as its own subject.
-fn by_label(label: &Label, on: &Subject, served: Option<&Served>) -> Source {
+fn by_label(scope: &Scope, label: &Label, on: &Subject, served: Option<&Served>) -> Source {
     let evidence = label.evidence();
     // The records alone lead to everything a label can be on but a prompt.
     let way = if let (Subject::Prompt(prompt), Some(served)) = (on, served) {
@@ -339,7 +346,11 @@ fn by_label(label: &Label, on: &Subject, served: Option<&Served>) -> Source {
         Strength::Record
     };
     let made_with = match label.subject() {
-        Subject::MadeWith(tool_call) => Some(tool_call.clone()),
+        // The tool call it means, so that a reader finds its row; as it was given, where none is.
+        Subject::MadeWith(tool_call) => Some(match scope.meant_by(tool_call) {
+            Ok(meant) => meant.clone(),
+            Err(Unsure::NotSeen | Unsure::Disputed) => tool_call.clone(),
+        }),
         Subject::Call(_)
         | Subject::ToolCall(_)
         | Subject::Agent(_)
@@ -392,8 +403,8 @@ impl CallRow {
         covers result.is_some()
     {
         match (&self.whole.run, &self.marks.placed) {
-            (Run::Main, Placed::Unlabelled(_)) => self.carried.as_ref(),
-            (Run::Main, Placed::Given { .. }) | (Run::Agent { .. }, _) => None,
+            (Ok(Run::Main), Placed::Unlabelled(_)) => self.carried.as_ref(),
+            (Ok(Run::Main), Placed::Given { .. }) | (Ok(Run::Agent { .. }) | Err(_), _) => None,
         }
     }
 }
@@ -709,7 +720,7 @@ mod tests {
         let both = copy.call("c", None, Some("p"));
         for records in [both.turned(), both] {
             let row = row(&records, &sets, "c");
-            assert_eq!(row.whole.run, Run::Main);
+            assert_eq!(row.whole.run, Ok(Run::Main));
             assert_eq!(row.served.prompt(), Some(&prompt("p")));
             assert_eq!(tags(&row.marks), ["made"]);
         }

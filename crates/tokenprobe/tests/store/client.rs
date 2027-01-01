@@ -9,12 +9,15 @@ use rusqlite::Connection;
 use tokenprobe::store::{FileMark, Position, Store};
 use tokenprobe_core::app::intake::{self, Told};
 use tokenprobe_core::domain::call::{
-    Answers, AskedIn, Asker, Call, Client, How, Notice, Run, Site, Statement, Unasked, WorkPlace,
+    Answers, AskedIn, AskedOn, Asker, Call, Client, How, Notice, OnStrand, Run, Site, Statement,
+    Unasked, WorkPlace,
 };
 use tokenprobe_core::domain::scope::Family;
+use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{
-    ClientName, CommitHash, Moment, ProviderName, RepoName, ToolName, TurnId, WorktreeName,
+    ClientName, CommitHash, Moment, ProviderName, RepoName, StrandId, ToolName, TurnId,
+    WorktreeName,
 };
 use tokenprobe_core::ports::{CallRepository, SubagentRepository};
 
@@ -360,4 +363,184 @@ fn how_far_a_file_was_read_is_kept_by_its_name_with_what_it_told() {
     let sessions = store.calls().sessions().unwrap();
     assert_eq!(sessions, BTreeSet::from([session("k")]));
     assert_eq!(store.followed().files(&client()).unwrap(), marks);
+}
+
+fn on(strand: &str, go: &str) -> OnStrand {
+    OnStrand {
+        strand: StrandId::new(strand).unwrap(),
+        turn: turn(go),
+    }
+}
+
+fn strand(id: &str, root: Option<&str>, own: Option<&str>) -> Strand {
+    let mut strand = Strand::named(StrandId::new(id).unwrap());
+    if let Some(root) = root {
+        strand.is_of(session(root));
+    }
+    if let Some(own) = own {
+        strand.is_known_as(session(own));
+    }
+    strand
+}
+
+/// What a client that names a run by a strand tells: a call of the conversation of a subagent and one
+/// that names no strand, a tool call on that strand, known by another id too, and the two things the
+/// strand is said by. There is no call of the session at the top, `q`.
+fn told_by_strands() -> Told {
+    let mut sub = Call::named(call("strands"));
+    sub.says(stated("y", Run::Main, "unused", 8));
+    sub.made_on(Some(on("k1", "e1")));
+    let mut bare = Call::named(call("bare"));
+    bare.says(stated("y", Run::Main, "unused", 9));
+    bare.made_on(None);
+    let mut unasked = Unasked::default();
+    let by = AskedOn {
+        on: on("k1", "e1"),
+        client: Some(client()),
+    };
+    let told = unasked.asked_on(tool("done"), by);
+    told.is_of(ToolName::new("run").unwrap());
+    told.known_as(tool("k1:1"));
+    Told {
+        calls: vec![sub, bare],
+        unasked,
+        strands: vec![strand("k1", Some("q"), None), strand("k1", None, Some("y"))],
+        ..Told::default()
+    }
+}
+
+#[test]
+fn what_is_told_by_strands_is_kept_as_told_and_found_by_its_sessions() {
+    let ledger = ledger("strands");
+    let store = store(&ledger);
+    for _ in 0..2 {
+        take_in(&store, told_by_strands());
+    }
+    let count = |table| rows(store.path(), "call.db", table);
+    assert_eq!(
+        (count("strand"), count("made_on"), count("asked_on")),
+        (2, 2, 1)
+    );
+    let calls = store.calls();
+    let sessions = BTreeSet::from(["q", "y"].map(session));
+    assert_eq!(calls.sessions().unwrap(), sessions);
+    // No call is of the session at the top, and the strand ties it with that of the subagent.
+    let family = Family {
+        sessions: sessions.clone(),
+        ..Family::default()
+    };
+    assert_eq!(calls.shared().unwrap(), [family]);
+    for one in ["q", "y"] {
+        let of = BTreeSet::from([session(one)]);
+        let both = [strand("k1", Some("q"), Some("y"))];
+        assert_eq!(calls.strands(&of).unwrap(), both, "{one}");
+        let asked = calls.asked_in(&of).unwrap();
+        assert_eq!(asked, told_by_strands().unasked, "{one}");
+    }
+    let of = BTreeSet::from([session("s")]);
+    assert!(calls.strands(&of).unwrap().is_empty());
+    assert!(calls.asked_in(&of).unwrap().tool_calls().is_empty());
+    let held = calls.of_sessions(&sessions).unwrap();
+    assert_eq!(
+        held,
+        told_by_strands()
+            .calls
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Two tool calls that are known by one id are looked at together, whatever sessions they are of.
+#[test]
+fn tool_calls_that_are_known_by_one_id_tie_their_sessions() {
+    let ledger = ledger("strands-named");
+    let store = store(&ledger);
+    let asked = |id: &str, strand_id: &str, root: &str| {
+        let mut unasked = Unasked::default();
+        let by = AskedOn {
+            on: on(strand_id, "e"),
+            client: None,
+        };
+        unasked.asked_on(tool(id), by).known_as(tool("same"));
+        Told {
+            unasked,
+            strands: vec![strand(strand_id, Some(root), None)],
+            ..Told::default()
+        }
+    };
+    take_in(&store, asked("a", "k1", "q"));
+    assert!(store.calls().shared().unwrap().is_empty());
+    take_in(&store, asked("b", "k2", "r"));
+    let family = Family {
+        sessions: BTreeSet::from(["q", "r"].map(session)),
+        ..Family::default()
+    };
+    assert_eq!(store.calls().shared().unwrap(), [family]);
+}
+
+/// What the program of `main` before strands asked of the tool calls that a run asked for, as it
+/// wrote it. The one that came before it had no such table.
+const WITH_A_RUN: [&str; 2] = [
+    "SELECT tool_call, session, client, agent, turn FROM asked_in",
+    "SELECT tool_call, tool, worktree, repo, sent_to FROM asked_did
+     WHERE tool_call IN (SELECT tool_call FROM asked_in)",
+];
+
+/// ADR-172: a program that does not know strands goes on beside this one. The one that does not know
+/// clients either reads what it read before. The one that knows them, but not strands, asks of
+/// `asked_did` what it was told of a tool call of `asked_in` alone: a row that has none of the four
+/// things it reads is never among them, since no such tool call is in `asked_in`.
+#[test]
+fn a_program_that_does_not_know_strands_reads_the_ledger_as_before() {
+    let ledger = ledger("strands-before");
+    let store = store(&ledger);
+    take_in(&store, told_without_one());
+    take_in(&store, told_by_the_client());
+    let answers = || {
+        let db = database(&store, "call.db");
+        let questions = BEFORE.into_iter().chain(WITH_A_RUN);
+        questions
+            .map(|question| {
+                let mut read = db.prepare(question).unwrap();
+                let columns = read.column_count();
+                let rows = read.query_map([], |row| {
+                    (0..columns)
+                        .map(|column| row.get::<_, Option<String>>(column))
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                rows.unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = answers();
+    take_in(&store, told_by_strands());
+    assert_eq!(answers(), before);
+    let told = &answers()[BEFORE.len() + 1];
+    assert!(told.iter().all(|row| row[1..].iter().any(Option::is_some)));
+    // Rows that it would not read are there, and it does not ask for them.
+    let held = usize::try_from(rows(store.path(), "call.db", "asked_did")).unwrap();
+    assert!(held > told.len());
+    let form: i64 = database(&store, "call.db")
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(form / 1000, 1);
+}
+
+/// What `listen` keeps until it is taken in says the same afterwards, also of strands.
+#[test]
+fn what_is_told_by_strands_comes_out_of_the_event_log_as_it_was() {
+    let ledger = ledger("strands-received");
+    let store = store(&ledger);
+    let told = told_by_strands();
+    let mut received = store.received();
+    received.append(&told).unwrap();
+    let batch = received.after(Position::default()).unwrap().unwrap();
+    assert_eq!(batch.unknown, 0);
+    assert_eq!(
+        batch.told.calls,
+        told.calls.iter().rev().cloned().collect::<Vec<_>>()
+    );
+    assert_eq!(batch.told.unasked, told.unasked);
+    assert_eq!(batch.told.strands, [strand("k1", Some("q"), Some("y"))]);
 }

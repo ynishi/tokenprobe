@@ -189,6 +189,11 @@ forms! {
         at: Option<&'a str> => [Run],
     }
 
+    /// Why it cannot be said which run a row is of.
+    struct UntoldRun {
+        untold: &'static str => [],
+    }
+
     /// The subagent a call is of.
     struct AgentRun<'a> {
         agent: &'a str => [],
@@ -371,6 +376,7 @@ one_of! {
         /// The word for the session itself.
         Main(&'static str),
         Agent(AgentRun<'a>),
+        Untold(UntoldRun),
     }
 
     /// The work of a row.

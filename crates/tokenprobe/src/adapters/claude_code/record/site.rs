@@ -49,8 +49,8 @@ use tokenprobe_core::domain::call::{Site, WorkPlace};
 use tokenprobe_core::domain::words::{BranchName, RepoName, WorktreeName};
 
 use crate::adapters::claude_code::facts::count;
-use crate::adapters::claude_code::json::{Member, unbuffered};
 use crate::adapters::claude_code::repos::{Dir, Repos, is_separator};
+use crate::adapters::wire::json::{Member, unbuffered};
 
 /// The word the directories that hold worktrees have in their names.
 const WORKTREES: &str = "worktrees";

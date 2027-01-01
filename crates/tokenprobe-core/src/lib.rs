@@ -120,7 +120,7 @@ pub mod domain {
             Digest, checked; Reason, checked; ToolName, checked; Model, checked; AgentName, checked;
             Purpose, checked; ReportedCost, checked; Basis, checked; Writer, checked;
             Description, checked; CommitHash, hashed; ClientName, checked; ProviderName, checked;
-            TurnId, checked;
+            TurnId, checked; StrandId, checked;
             LineId, named; AccountName, named; ChartName, named; RuleName, named; GroupName, named;
         }
 
@@ -135,6 +135,49 @@ pub mod domain {
         }
     )* };
 }
+
+        /// The id a subagent has, where its provider names it by a session of its own. The text passed the
+        /// same check as that of a session, so nothing can fail.
+        impl AgentId {
+            pub fn of_session(own: &SessionId) -> AgentId {
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of_session(own);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.as_str() == own.as_str(),
+                        "{}",
+                        "rsfx ensures failed: result.as_str() == own.as_str()"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of_session(own: &SessionId) -> AgentId {
+                AgentId(own.0.clone())
+            }
+        }
+
+        /// The prompt a go of the session itself is.
+        impl PromptId {
+            pub fn of_turn(turn: &TurnId) -> PromptId {
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of_turn(turn);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.as_str() == turn.as_str(),
+                        "{}",
+                        "rsfx ensures failed: result.as_str() == turn.as_str()"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of_turn(turn: &TurnId) -> PromptId {
+                PromptId(turn.0.clone())
+            }
+        }
 
         id! { AccountId; ChartId; VersionId; RulesId; LabelId; }
 
@@ -2381,11 +2424,13 @@ pub mod domain {
             pub purpose: Option<&'a Purpose>,
         }
 
-        /// The run, as far as a rule asks: that a session itself is no subagent was observed.
+        /// The run, as far as a rule asks: that a session itself is no subagent was observed. Of one that
+        /// cannot be said, that was not.
         #[derive(Clone, Copy, Debug)]
         pub enum OfRun<'a> {
             Main,
             Agent(Option<&'a AgentName>),
+            Untold,
         }
 
         /// A field a rule asked for and nothing told.
@@ -2507,12 +2552,20 @@ pub mod domain {
                         "{}",
                         "rsfx ensures failed: result != Holds::Yes || self.purpose.is_none() || seen.purpose == self.purpose.as_ref()"
                     );
+                    assert!(
+                        !matches!(seen.run, OfRun::Untold)
+                            || self.agent.is_none()
+                            || result != Holds::Yes,
+                        "{}",
+                        "rsfx ensures failed: !matches!(seen.run, OfRun::Untold) || self.agent.is_none() || result != Holds::Yes"
+                    );
                 }
                 result
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_holds(&self, seen: &Observed<'_>) -> Holds {
                 let agent = match (&self.agent, seen.run) {
+                    (Some(_), OfRun::Untold) => Holds::Unseen(Field::Agent),
                     (None, _) => Holds::Yes,
                     // The session itself is no subagent: that was observed.
                     (Some(_), OfRun::Main) => Holds::No,
@@ -2730,6 +2783,11 @@ pub mod domain {
                 assert_eq!(holds(Some(&other), of_it, None), Holds::No);
                 // The session itself is no subagent, which is seen.
                 assert_eq!(holds(None, OfRun::Main, None), Holds::No);
+                // Of a run that cannot be said, it was seen neither way.
+                assert_eq!(
+                    holds(Some(&model), OfRun::Untold, Some(&purpose)),
+                    Holds::Unseen(Field::Agent)
+                );
                 let of_purpose = When::of_purpose(purpose.clone());
                 let in_main = Observed {
                     model: None,
@@ -4303,6 +4361,9 @@ pub mod domain {
         //!   ([`AskedIn`]). That is a fact beside the call and never one in its place: `scope` alone says which
         //!   of the two counts.
         //! - What a call was for and what it cost is told by an event alone.
+        //! - A source that tells the run by a strand (`strand`) says so of a call ([`OnStrand`]) and of a tool
+        //!   call ([`AskedOn`]). Both are kept as told; `Call::settled` and `Unasked::settled` say which
+        //!   session and run they are of, or why that cannot be said, and neither is kept.
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -4311,7 +4372,7 @@ pub mod domain {
         use super::words::{
             AgentId, AgentKey, AgentName, BranchName, CallId, ClientName, CommitHash, Digest,
             Model, Moment, PromptId, ProviderName, Purpose, Reason, RepoName, ReportedCost,
-            SessionId, SkillName, ToolCallId, ToolName, TurnId, WorktreeName,
+            SessionId, SkillName, StrandId, ToolCallId, ToolName, TurnId, WorktreeName,
         };
 
         /// The tokens of a call, in four kinds that do not overlap.
@@ -4399,6 +4460,28 @@ pub mod domain {
             pub by: Asker,
         }
 
+        /// A go of a run, by the id the provider gives the run in all it tells of it.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct OnStrand {
+            pub strand: StrandId,
+            pub turn: TurnId,
+        }
+
+        /// The same of a tool call, with the client that told it.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct AskedOn {
+            pub on: OnStrand,
+            pub client: Option<ClientName>,
+        }
+
+        /// Which run of which session a strand is, or why that cannot be said.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum Stands {
+            Itself(SessionId),
+            Under(AgentKey),
+            Undecided(Unsure),
+        }
+
         /// The run that asked for a tool call, and its go: that of the session itself is its prompt.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Asker {
@@ -4466,6 +4549,11 @@ pub mod domain {
             worked_on: BTreeSet<WorkPlace>,
             sent_to: BTreeSet<AgentId>,
             asked_in: Told<AskedIn>,
+            asked_on: Told<AskedOn>,
+            /// Other ids its client knows it by.
+            known_as: Told<ToolCallId>,
+            /// Why it cannot be said which run asked for it. Worked out with the strands, and never kept.
+            unplaced: Option<Unsure>,
         }
 
         /// What is told of tool calls by sources that do not say which call asked for them: the commits they
@@ -4486,6 +4574,10 @@ pub mod domain {
             ran: BTreeSet<Ran>,
             notices: BTreeSet<Notice>,
             tool_calls: BTreeMap<ToolCallId, ToolUse>,
+            /// The go of a strand it was made on, as each source says it: none of one that names no strand.
+            on: Told<Option<OnStrand>>,
+            /// Why it cannot be said which run it is of. Worked out with the strands, and never kept.
+            unplaced: Option<Unsure>,
         }
 
         /// Which paths told of a call.
@@ -4511,7 +4603,8 @@ pub mod domain {
         pub struct Whole {
             pub id: CallId,
             pub session: SessionId,
-            pub run: Run,
+            /// The run, or why it cannot be said; then `session` is the one the call names.
+            pub run: Result<Run, Unsure>,
             /// The prompt its line names. Of a subagent it is NOT the one the call served: `route` alone
             /// may read this field (`#[seal_fields]`), and everything else asks `route`.
             pub carried_prompt: Option<PromptId>,
@@ -4754,6 +4847,53 @@ pub mod domain {
             /// says with [`Unasked::asked_in`] where it was asked for.
             pub fn tells_of(&mut self, id: ToolCallId) -> &mut ToolUse {
                 self.tool_calls.entry(id).or_default()
+            }
+
+            /// The tool call was asked for on that strand; to say more of it.
+            pub fn asked_on(&mut self, id: ToolCallId, by: AskedOn) -> &mut ToolUse {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_asked_on(id, by);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.asked_on.one() != Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: result.asked_on.one() != Err(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_asked_on(&mut self, id: ToolCallId, by: AskedOn) -> &mut ToolUse {
+                let tool = self.tells_of(id);
+                tool.asked_on.say(by);
+                tool
+            }
+
+            /// What is told by strands, said as where each tool call was asked for. What was told stays, and
+            /// what cannot be said is put beside it as the reason.
+            pub(super) fn settled(self, strands: impl Fn(&StrandId) -> Stands) -> Unasked {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = self.tool_calls.len();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_settled(strands);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.tool_calls.len() == __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: result.tool_calls.len() == old(self.tool_calls.len())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_settled(self, strands: impl Fn(&StrandId) -> Stands) -> Unasked {
+                let mut settled = self;
+                for tool in settled.tool_calls.values_mut() {
+                    tool.settle(&strands);
+                }
+                settled
             }
 
             /// Takes out what is told here of the tool calls the other one tells of.
@@ -5042,6 +5182,88 @@ pub mod domain {
                 self.asked_in.one()
             }
 
+            /// Its client knows it by this id too.
+            pub fn known_as(&mut self, name: ToolCallId) {
+                self.known_as.say(name);
+            }
+
+            /// Every go of a strand it is said to have been asked for on, for the repository.
+            pub fn every_strand(&self) -> &Told<AskedOn> {
+                &self.asked_on
+            }
+
+            /// Every other id it is said to be known by, for the repository.
+            pub fn every_name(&self) -> &Told<ToolCallId> {
+                &self.known_as
+            }
+
+            /// Why it cannot be said which run asked for it, when a strand it was asked for on is not settled.
+            pub(super) fn unplaced(&self) -> Option<Unsure> {
+                self.unplaced
+            }
+
+            /// The client that told of it on a strand, when all that name one name the same.
+            pub(super) fn client_on(&self) -> Option<&ClientName> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_client_on();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_none() || !matches!(self.asked_on.one(), Err(Unsure::NotSeen)),
+                        "{}",
+                        "rsfx ensures failed: result.is_none() || !matches!(self.asked_on.one(), Err(Unsure::NotSeen))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_client_on(&self) -> Option<&ClientName> {
+                let mut named: Option<&ClientName> = None;
+                for client in self
+                    .asked_on
+                    .each()
+                    .filter_map(|asked| asked.client.as_ref())
+                {
+                    if named.is_some_and(|held| held != client) {
+                        return None;
+                    }
+                    named = Some(client);
+                }
+                named
+            }
+
+            fn settle(&mut self, strands: &impl Fn(&StrandId) -> Stands) {
+                let named: BTreeSet<&StrandId> =
+                    self.asked_on.each().map(|asked| &asked.on.strand).collect();
+                let several = named.len() > 1;
+                for AskedOn { on, client } in self.asked_on.each() {
+                    let (session, by) = match strands(&on.strand) {
+                        Stands::Itself(session) => {
+                            (session, Asker::Main(PromptId::of_turn(&on.turn)))
+                        }
+                        Stands::Under(key) => (
+                            key.session,
+                            Asker::Agent {
+                                id: key.agent,
+                                turn: on.turn.clone(),
+                            },
+                        ),
+                        Stands::Undecided(why) => {
+                            self.unplaced = reason(
+                                self.unplaced,
+                                Some(if several { Unsure::Disputed } else { why }),
+                            );
+                            continue;
+                        }
+                    };
+                    self.asked_in.say(AskedIn {
+                        session,
+                        client: client.clone(),
+                        by,
+                    });
+                }
+            }
+
             fn join(&mut self, other: ToolUse) {
                 #[cfg(debug_assertions)]
                 let __rsfx_old_0 = self.made.len();
@@ -5066,6 +5288,9 @@ pub mod domain {
                 self.worked_on.extend(other.worked_on);
                 self.sent_to.extend(other.sent_to);
                 self.asked_in.join(other.asked_in);
+                self.asked_on.join(other.asked_on);
+                self.known_as.join(other.known_as);
+                self.unplaced = reason(self.unplaced, other.unplaced);
             }
         }
 
@@ -5094,7 +5319,143 @@ pub mod domain {
                     ran: BTreeSet::new(),
                     notices: BTreeSet::new(),
                     tool_calls: BTreeMap::new(),
+                    on: Told::default(),
+                    unplaced: None,
                 }
+            }
+
+            /// An event of a client that tells the run by a strand names the strand and the go of it that
+            /// made the call, or does not.
+            pub fn made_on(&mut self, on: Option<OnStrand>) {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_made_on(on);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        self.strand().is_some(),
+                        "{}",
+                        "rsfx ensures failed: self.strand().is_some()"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_made_on(&mut self, on: Option<OnStrand>) {
+                self.on.say(on);
+            }
+
+            /// Every go of a strand it is said to have been made on, for the repository: also that none was
+            /// named.
+            pub fn every_strand(&self) -> &Told<Option<OnStrand>> {
+                &self.on
+            }
+
+            /// The one strand it was made on, with each go of it that is named; none of a call whose run is
+            /// told without one. An event that names none disputes none that does. Strands are counted, and
+            /// not their goes, as for a tool call: two goes of one strand are one run.
+            fn strand(&self) -> Option<Result<(&StrandId, BTreeSet<&TurnId>), Unsure>> {
+                self.on.each().next()?;
+                let named = || self.on.each().filter_map(Option::as_ref);
+                let mut strands: BTreeSet<&StrandId> = named().map(|on| &on.strand).collect();
+                Some(match (strands.pop_first(), strands.is_empty()) {
+                    (Some(strand), true) => Ok((strand, named().map(|on| &on.turn).collect())),
+                    (Some(_), false) => Err(Unsure::Disputed),
+                    (None, _) => Err(Unsure::NotSeen),
+                })
+            }
+
+            /// The call as the run its strand is. Of the session itself its go is the prompt; of a subagent
+            /// the statements of its own session become those of the subagent in that of the whole; where that
+            /// cannot be said they stay, and the reason stands beside them. Of two goes neither is chosen:
+            /// the session itself says the call in each, so that it has no prompt and says that they differ,
+            /// and a subagent answers both, which is a dispute.
+            pub(super) fn settled(self, strands: impl Fn(&StrandId) -> Stands) -> Call {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = self.id().clone();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_1 = self.strand().is_none();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_2 = self.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_settled(strands);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        *result.id() == __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: *result.id() == old(self.id().clone())"
+                    );
+                    assert!(
+                        !__rsfx_old_1 || result == __rsfx_old_2,
+                        "{}",
+                        "rsfx ensures failed: !old(self.strand().is_none()) || result == old(self.clone())"
+                    );
+                    assert!(
+                        result
+                            .whole()
+                            .is_none_or(|whole| whole.run.is_err() == result.unplaced.is_some()),
+                        "{}",
+                        "rsfx ensures failed: result.whole().is_none_or(|whole| whole.run.is_err() == result.unplaced.is_some())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_settled(self, strands: impl Fn(&StrandId) -> Stands) -> Call {
+                let mut call = self;
+                let (strand, turns) = match call.strand() {
+                    None => return call,
+                    Some(Err(why)) => {
+                        call.unplaced = Some(why);
+                        return call;
+                    }
+                    Some(Ok((strand, turns))) => (
+                        strand.clone(),
+                        turns.into_iter().cloned().collect::<Vec<TurnId>>(),
+                    ),
+                };
+                match strands(&strand) {
+                    Stands::Itself(session) => {
+                        call.restated(|said| {
+                            if said.session != session
+                                || said.run != Run::Main
+                                || said.prompt.is_some()
+                            {
+                                return vec![said];
+                            }
+                            let in_each = turns.iter().map(|turn| Statement {
+                                prompt: Some(PromptId::of_turn(turn)),
+                                ..said.clone()
+                            });
+                            in_each.collect()
+                        });
+                    }
+                    Stands::Under(key) => {
+                        call.restated(|mut said| {
+                            if said.session.as_str() == key.agent.as_str() && said.run == Run::Main
+                            {
+                                said.session = key.session.clone();
+                                said.run = Run::Agent {
+                                    id: key.agent.clone(),
+                                    name: None,
+                                };
+                                said.prompt = None;
+                            }
+                            vec![said]
+                        });
+                        for turn in turns {
+                            call.answered(key.clone(), Answers::OfTurn(turn));
+                        }
+                    }
+                    Stands::Undecided(why) => call.unplaced = Some(why),
+                }
+                call
+            }
+
+            /// Each statement as `change` makes it, which can be more than one.
+            fn restated(&mut self, change: impl Fn(Statement) -> Vec<Statement>) {
+                let changed = std::mem::take(&mut self.said).into_iter().flat_map(change);
+                self.said = changed.collect();
             }
 
             /// A path told of it.
@@ -5256,8 +5617,12 @@ pub mod domain {
                     ran,
                     notices,
                     tool_calls,
+                    on,
+                    unplaced,
                 } = other;
                 let came = self.receives(&said);
+                self.on.join(on);
+                self.unplaced = reason(self.unplaced, unplaced);
                 self.said.extend(said);
                 for (of, told) in answers {
                     self.answers.entry(of).or_default().join(told);
@@ -5489,7 +5854,10 @@ pub mod domain {
                 Some(Whole {
                     id: self.id.clone(),
                     session: base.session.clone(),
-                    run: base.run.named_by(&of_session),
+                    run: match self.unplaced {
+                        Some(why) => Err(why),
+                        None => Ok(base.run.named_by(&of_session)),
+                    },
                     carried_prompt: prompt_of(&prompts, base.path()),
                     model: first(&of_session, |one| one.model.as_ref()),
                     purpose: first(&of_session, Statement::purpose),
@@ -5594,6 +5962,14 @@ pub mod domain {
                         }
                     }
                 }
+            }
+        }
+
+        /// Why a thing cannot be said, of two that each may say why: two reasons that differ are a dispute.
+        fn reason(one: Option<Unsure>, other: Option<Unsure>) -> Option<Unsure> {
+            match (one, other) {
+                (Some(one), Some(other)) if one != other => Some(Unsure::Disputed),
+                (one, other) => one.or(other),
             }
         }
 
@@ -6032,7 +6408,7 @@ pub mod domain {
                 let copy = |input: u64| in_agent(said(Path::Record, "s", input));
                 for path in [Path::Record, Path::Event] {
                     let made = with_copy(&[said(path, "s", 9), copy(2)]);
-                    assert_eq!(made.run, Run::Main);
+                    assert_eq!(made.run, Ok(Run::Main));
                     assert!(matches!(
                         made.differences.as_slice(),
                         [Difference::Tokens(_)]
@@ -6043,13 +6419,13 @@ pub mod domain {
                 let made = with_copy(&[said(Path::Event, "s", 1), copy(1)]);
                 assert_eq!((made.paths, made.differences), (Paths::Both, Vec::new()));
                 // Nothing else was received: the copy is all there is.
-                assert_eq!(with_copy(&[copy(1)]).run, copy(1).run);
+                assert_eq!(with_copy(&[copy(1)]).run, Ok(copy(1).run));
                 // An event of the subagent is no copy.
                 let made = with_copy(&[
                     in_agent(said(Path::Event, "s", 1)),
                     said(Path::Record, "s", 1),
                 ]);
-                assert_eq!(made.run, copy(1).run);
+                assert_eq!(made.run, Ok(copy(1).run));
             }
 
             fn says_prompts(made: &Whole) -> bool {
@@ -6138,7 +6514,10 @@ pub mod domain {
                     ..said(Path::Record, "s", 1)
                 };
                 let made = whole(&[event, record]);
-                assert_eq!((made.run, made.differences), (run(explore()), Vec::new()));
+                assert_eq!(
+                    (made.run, made.differences),
+                    (Ok(run(explore())), Vec::new())
+                );
             }
 
             #[test]
@@ -6655,6 +7034,589 @@ pub mod domain {
                 assert_eq!(told.given_in(&TurnId::known("next")), Err(Unsure::NotSeen));
                 told.join(told_by(&[(4, 1)]));
                 assert_eq!(told.given_in(&go), Err(Unsure::Disputed));
+            }
+        }
+    }
+
+    pub mod strand {
+        //! One run by an id that each of its events has, where none of them says both which session the run
+        //! belongs to and which run of it this is. The one place that says which they are.
+        //!
+        //! ```text
+        //! an event naming the session of all of it ──> root ┐  one of each, the same ──> the session itself
+        //! an event naming the run's own session ─────> own  ┘  one of each, not ───────> a subagent of root
+        //!                                                      two of either ──────────> disputed
+        //!                                                      else ───────────────────> not seen
+        //! ```
+        //!
+        //! What always holds:
+        //!
+        //! - A strand is a union: the order and the number of times a source is read change nothing.
+        //! - No time and no order is read.
+        //! - What cannot be said is said with the reason, and the session itself is not taken for it.
+
+        use std::collections::BTreeMap;
+
+        use super::call::{Call, Stands, Unasked};
+
+        use super::told::{Told, Unsure};
+
+        use super::words::{AgentId, AgentKey, SessionId, StrandId};
+
+        /// What the events of one strand say of the sessions.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Strand {
+            id: StrandId,
+            root: Told<SessionId>,
+            own: Told<SessionId>,
+        }
+
+        /// The strands of a family, each once.
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        pub struct Strands {
+            each: BTreeMap<StrandId, Strand>,
+        }
+
+        impl Strand {
+            /// A strand of which nothing is told but that it is there.
+            pub fn named(id: StrandId) -> Strand {
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_named(id);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.root.one() == Err(Unsure::NotSeen)
+                            && result.own.one() == Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: result.root.one() == Err(Unsure::NotSeen) && result.own.one() == Err(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_named(id: StrandId) -> Strand {
+                Strand {
+                    id,
+                    root: Told::default(),
+                    own: Told::default(),
+                }
+            }
+
+            /// An event names the session all of it belongs to.
+            pub fn is_of(&mut self, root: SessionId) {
+                self.root.say(root);
+            }
+
+            /// An event names the session the provider gives this run alone.
+            pub fn is_known_as(&mut self, own: SessionId) {
+                self.own.say(own);
+            }
+
+            /// Takes in all another source told of the same strand.
+            pub fn join(&mut self, other: Strand) {
+                assert!(
+                    self.id == other.id,
+                    "{}",
+                    "rsfx requires failed: self.id == other.id"
+                );
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = self.id.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_join(other);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        self.id == __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: self.id == old(self.id.clone())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_join(&mut self, other: Strand) {
+                self.root.join(other.root);
+                self.own.join(other.own);
+            }
+
+            pub fn id(&self) -> &StrandId {
+                &self.id
+            }
+
+            /// Every session it is said to be of, for the repository: also two that differ.
+            pub fn every_root(&self) -> &Told<SessionId> {
+                &self.root
+            }
+
+            /// Every session it is said to be known by alone, for the repository.
+            pub fn every_own(&self) -> &Told<SessionId> {
+                &self.own
+            }
+        }
+
+        impl Strands {
+            /// Each strand once, everything told of it joined.
+            pub fn of(all: Vec<Strand>) -> Strands {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = all.len();
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of(all);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.each.len() <= __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: result.each.len() <= old(all.len())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of(all: Vec<Strand>) -> Strands {
+                let mut strands = Strands::default();
+                for strand in all {
+                    match strands.each.get_mut(strand.id()) {
+                        Some(held) => held.join(strand),
+                        None => {
+                            strands.each.insert(strand.id.clone(), strand);
+                        }
+                    }
+                }
+                strands
+            }
+
+            /// Which run of which session the strand is. It is said only when each of the two sessions is
+            /// one: two of either are a dispute, also when the other is not seen.
+            pub fn stands(&self, id: &StrandId) -> Stands {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_stands(id);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        !matches!(&result, Stands::Under(key) if key.session.as_str() == key.agent.as_str()),
+                        "{}",
+                        "rsfx ensures failed: !matches!(&result, Stands::Under(key) if key.session.as_str() == key.agent.as_str())"
+                    );
+                    assert!(
+                        self.each.contains_key(id) || result == Stands::Undecided(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: self.each.contains_key(id) || result == Stands::Undecided(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_stands(&self, id: &StrandId) -> Stands {
+                let Some(strand) = self.each.get(id) else {
+                    return Stands::Undecided(Unsure::NotSeen);
+                };
+                match (strand.own.one(), strand.root.one()) {
+                    (Ok(own), Ok(root)) if own == root => Stands::Itself(root.clone()),
+                    (Ok(own), Ok(root)) => Stands::Under(AgentKey {
+                        session: root.clone(),
+                        agent: AgentId::of_session(own),
+                    }),
+                    (Err(Unsure::Disputed), _) | (_, Err(Unsure::Disputed)) => {
+                        Stands::Undecided(Unsure::Disputed)
+                    }
+                    (Err(Unsure::NotSeen), _) | (_, Err(Unsure::NotSeen)) => {
+                        Stands::Undecided(Unsure::NotSeen)
+                    }
+                }
+            }
+
+            /// What is told of calls and tool calls by their strands, said of the session and the run. Each
+            /// call is given once.
+            pub fn settled(&self, calls: Vec<Call>, unasked: Unasked) -> (Vec<Call>, Unasked) {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = calls.len();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_settled(calls, unasked);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.0.len() == __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: result.0.len() == old(calls.len())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_settled(
+                &self,
+                calls: Vec<Call>,
+                unasked: Unasked,
+            ) -> (Vec<Call>, Unasked) {
+                let calls = calls
+                    .into_iter()
+                    .map(|call| call.settled(|id| self.stands(id)))
+                    .collect();
+                (calls, unasked.settled(|id| self.stands(id)))
+            }
+        }
+
+        #[cfg(test)]
+        use super::call::{
+            Answers, AskedIn, AskedOn, Asker, Difference, OnStrand, Path, Run, Source, Statement,
+            Tokens,
+        };
+
+        #[cfg(test)]
+        use super::words::{CallId, ClientName, PromptId, ToolCallId, TurnId};
+
+        /// What one event of a strand tells: the session of all of it, or its own.
+        #[cfg(test)]
+        fn told_of(events: &[u8]) -> Vec<Strand> {
+            events
+                .iter()
+                .map(|event| {
+                    let mut strand =
+                        Strand::named(StrandId::known(["a", "b"][usize::from(event % 2)]));
+                    let session = SessionId::known(["r", "c", "d"][usize::from(event / 4 % 3)]);
+                    if event / 2 % 2 == 0 {
+                        strand.is_of(session);
+                    } else {
+                        strand.is_known_as(session);
+                    }
+                    strand
+                })
+                .collect()
+        }
+
+        /// The order, the cut into deliveries and a source read again change nothing.
+        #[cfg(test)]
+        fn prop_strands_are_a_union(events: Vec<u8>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_strands_are_a_union(events);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        #[cfg(test)]
+        fn __rsfx_body_prop_strands_are_a_union(events: Vec<u8>) -> bool {
+            let there = Strands::of(told_of(&events));
+            let back: Vec<u8> = events.iter().rev().chain(&events).copied().collect();
+            let again = Strands::of(told_of(&back));
+            there == again
+                && ["a", "b"].into_iter().all(|id| {
+                    there.stands(&StrandId::known(id)) == again.stands(&StrandId::known(id))
+                })
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            fn session(id: &'static str) -> SessionId {
+                SessionId::known(id)
+            }
+
+            fn strand(id: &'static str, roots: &[&'static str], owns: &[&'static str]) -> Strand {
+                let mut strand = Strand::named(StrandId::known(id));
+                roots.iter().for_each(|root| strand.is_of(session(root)));
+                owns.iter().for_each(|own| strand.is_known_as(session(own)));
+                strand
+            }
+
+            fn under(root: &'static str, agent: &'static str) -> Stands {
+                Stands::Under(AgentKey {
+                    session: session(root),
+                    agent: AgentId::known(agent),
+                })
+            }
+
+            fn undecided(why: Unsure) -> Stands {
+                Stands::Undecided(why)
+            }
+
+            /// The session itself, a child and a grandchild, which names the session at the top too.
+            #[test]
+            fn a_strand_stands_when_its_own_session_and_that_of_all_of_it_are_each_one() {
+                let strands = Strands::of(vec![
+                    strand("main", &["r"], &["r"]),
+                    strand("child", &["r"], &["c"]),
+                    strand("grandchild", &["r"], &["g"]),
+                ]);
+                let of = |id| strands.stands(&StrandId::known(id));
+                assert_eq!(of("main"), Stands::Itself(session("r")));
+                assert_eq!(
+                    (of("child"), of("grandchild")),
+                    (under("r", "c"), under("r", "g"))
+                );
+            }
+
+            #[test]
+            fn two_of_either_are_a_dispute_and_one_alone_says_nothing() {
+                let of = |roots: &[&'static str], owns: &[&'static str]| {
+                    Strands::of(vec![strand("s", roots, owns)]).stands(&StrandId::known("s"))
+                };
+                assert_eq!(of(&["r"], &["c", "d"]), undecided(Unsure::Disputed));
+                assert_eq!(of(&["r", "q"], &["c"]), undecided(Unsure::Disputed));
+                assert_eq!(of(&[], &["c", "d"]), undecided(Unsure::Disputed));
+                assert_eq!(of(&["r", "q"], &[]), undecided(Unsure::Disputed));
+                assert_eq!(of(&["r"], &[]), undecided(Unsure::NotSeen));
+                assert_eq!(of(&[], &["c"]), undecided(Unsure::NotSeen));
+                assert_eq!(
+                    Strands::default().stands(&StrandId::known("s")),
+                    undecided(Unsure::NotSeen)
+                );
+            }
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
+            #[test]
+            fn the_property_holds_for_every_three_events() {
+                for one in 0..12 {
+                    for two in 0..12 {
+                        for three in 0..12 {
+                            assert!(
+                                prop_strands_are_a_union(vec![one, two, three]),
+                                "{one} {two} {three}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            fn on(strand: &'static str, turn: &'static str) -> OnStrand {
+                OnStrand {
+                    strand: StrandId::known(strand),
+                    turn: TurnId::known(turn),
+                }
+            }
+
+            fn statement(of: &'static str) -> Statement {
+                Statement {
+                    from: Source::Event {
+                        purpose: None,
+                        cost: None,
+                    },
+                    session: session(of),
+                    run: Run::Main,
+                    prompt: None,
+                    model: None,
+                    at: None,
+                    tokens: Tokens {
+                        input: 1,
+                        output: 1,
+                        cache_read: 0,
+                        cache_write: 0,
+                        cache_write_split: None,
+                    },
+                    client: None,
+                }
+            }
+
+            /// A call of the response event of conversation `of`.
+            fn call(of: &'static str, made: &[Option<OnStrand>]) -> Call {
+                let mut call = Call::named(CallId::known("c"));
+                call.says(statement(of));
+                made.iter().cloned().for_each(|one| call.made_on(one));
+                call
+            }
+
+            fn strands() -> Strands {
+                Strands::of(vec![
+                    strand("main", &["r"], &["r"]),
+                    strand("child", &["r"], &["c"]),
+                    strand("half", &[], &["c"]),
+                    strand("two", &["r"], &["c", "d"]),
+                ])
+            }
+
+            fn settled(call: Call) -> Call {
+                strands()
+                    .settled(vec![call], Unasked::default())
+                    .0
+                    .remove(0)
+            }
+
+            /// The session itself gets the go as its prompt.
+            #[test]
+            fn a_call_of_the_session_itself_is_in_the_prompt_of_its_go() {
+                let whole = settled(call("r", &[Some(on("main", "e1"))]))
+                    .whole()
+                    .unwrap();
+                assert_eq!(
+                    (whole.session.as_str(), whole.run.clone()),
+                    ("r", Ok(Run::Main))
+                );
+                let mut expected = statement("r");
+                expected.prompt = Some(PromptId::known("e1"));
+                let made = settled(call("r", &[Some(on("main", "e1"))]));
+                assert_eq!(made.statements().collect::<Vec<_>>(), [&expected]);
+            }
+
+            /// A call of a subagent is a run of the session of all of it, and answers its go.
+            #[test]
+            fn a_call_of_a_subagent_is_a_run_of_the_session_at_the_top() {
+                let made = settled(call("c", &[Some(on("child", "e2"))]));
+                let whole = made.whole().unwrap();
+                let run = Run::Agent {
+                    id: AgentId::known("c"),
+                    name: None,
+                };
+                assert_eq!((whole.session.as_str(), whole.run.clone()), ("r", Ok(run)));
+                let key = AgentKey {
+                    session: session("r"),
+                    agent: AgentId::known("c"),
+                };
+                assert_eq!(made.answer(&key), Ok(&Answers::OfTurn(TurnId::known("e2"))));
+            }
+
+            /// Where it cannot be said, the statement stays and the reason is the run.
+            #[test]
+            fn a_call_whose_run_cannot_be_said_stays_in_its_conversation_and_says_why() {
+                let cases = [
+                    (vec![Some(on("half", "e"))], Unsure::NotSeen),
+                    (vec![Some(on("none", "e"))], Unsure::NotSeen),
+                    (vec![Some(on("two", "e"))], Unsure::Disputed),
+                    (
+                        vec![Some(on("main", "e")), Some(on("child", "e"))],
+                        Unsure::Disputed,
+                    ),
+                    (vec![None], Unsure::NotSeen),
+                ];
+                for (made, why) in cases {
+                    let settled = settled(call("c", &made));
+                    let whole = settled.whole().unwrap();
+                    assert_eq!(
+                        (whole.session.as_str(), whole.run.clone()),
+                        ("c", Err(why)),
+                        "{made:?}"
+                    );
+                    assert_eq!(settled.statements().collect::<Vec<_>>(), [&statement("c")]);
+                    assert!(settled.every_answer().is_empty());
+                }
+            }
+
+            /// Two goes of one strand are one run: the session itself then has no prompt and says both, and a
+            /// subagent answers neither.
+            #[test]
+            fn a_call_of_two_goes_of_one_strand_has_its_run_and_neither_go() {
+                let of = |of, strand| {
+                    settled(call(of, &[Some(on(strand, "e1")), Some(on(strand, "e2"))]))
+                };
+                let whole = of("r", "main").whole().unwrap();
+                assert_eq!(whole.run, Ok(Run::Main));
+                let both = [PromptId::known("e1"), PromptId::known("e2")]
+                    .map(|prompt| (Path::Event, prompt));
+                assert_eq!(whole.differences, [Difference::Prompt(both.to_vec())]);
+
+                let made = of("c", "child");
+                let run = Run::Agent {
+                    id: AgentId::known("c"),
+                    name: None,
+                };
+                assert_eq!(made.whole().unwrap().run, Ok(run));
+                let key = AgentKey {
+                    session: session("r"),
+                    agent: AgentId::known("c"),
+                };
+                assert_eq!(made.answer(&key), Err(Unsure::Disputed));
+            }
+
+            /// An event that names no strand disputes none that names one; a call that none is told of is
+            /// left as it is.
+            #[test]
+            fn a_call_without_a_strand_is_left_as_it_is() {
+                let plain = call("r", &[]);
+                assert_eq!(settled(plain.clone()), plain);
+                let both = settled(call("c", &[None, Some(on("child", "e"))]));
+                assert_eq!(both.whole().unwrap().session.as_str(), "r");
+            }
+
+            /// The same call told by two sources is one: the reason of one stays, and two that differ are a
+            /// dispute.
+            #[test]
+            fn the_reason_of_a_joined_call_is_that_of_either_and_a_dispute_of_two_that_differ() {
+                let joined = |one: Call, other: Call| {
+                    let mut one = one;
+                    one.join(other);
+                    one.whole().unwrap().run
+                };
+                let (unseen, disputed) = (
+                    settled(call("c", &[None])),
+                    settled(call("c", &[Some(on("two", "e"))])),
+                );
+                assert_eq!(joined(unseen.clone(), call("c", &[])), Err(Unsure::NotSeen));
+                assert_eq!(joined(call("c", &[]), unseen.clone()), Err(Unsure::NotSeen));
+                assert_eq!(joined(unseen, disputed), Err(Unsure::Disputed));
+            }
+
+            fn asked(on_which: &[(&'static str, &'static str)]) -> Unasked {
+                let mut unasked = Unasked::default();
+                for (strand, turn) in on_which {
+                    let client = Some(ClientName::known("x"));
+                    unasked.asked_on(
+                        ToolCallId::known("t"),
+                        AskedOn {
+                            on: on(strand, turn),
+                            client,
+                        },
+                    );
+                }
+                unasked
+            }
+
+            fn settled_asked(on_which: &[(&'static str, &'static str)]) -> Unasked {
+                strands().settled(Vec::new(), asked(on_which)).1
+            }
+
+            /// The go of the session itself is its prompt, and that of a subagent its own.
+            #[test]
+            fn a_tool_call_is_asked_for_by_the_run_its_strand_is() {
+                let places = |strand| {
+                    let settled = settled_asked(&[(strand, "e")]);
+                    let tool = &settled.tool_calls()[&ToolCallId::known("t")];
+                    (tool.everywhere_asked().one().cloned(), tool.unplaced())
+                };
+                let place = |by| {
+                    let client = Some(ClientName::known("x"));
+                    (
+                        Ok(AskedIn {
+                            session: session("r"),
+                            client,
+                            by,
+                        }),
+                        None,
+                    )
+                };
+                assert_eq!(places("main"), place(Asker::Main(PromptId::known("e"))));
+                let by = Asker::Agent {
+                    id: AgentId::known("c"),
+                    turn: TurnId::known("e"),
+                };
+                assert_eq!(places("child"), place(by));
+                assert_eq!(
+                    places("half"),
+                    (Err(Unsure::NotSeen), Some(Unsure::NotSeen))
+                );
+                assert_eq!(
+                    places("two"),
+                    (Err(Unsure::NotSeen), Some(Unsure::Disputed))
+                );
+            }
+
+            #[test]
+            fn two_strands_of_one_tool_call_are_a_dispute_unless_they_say_one_run() {
+                let of = |on_which: &[(&'static str, &'static str)]| {
+                    let settled = settled_asked(on_which);
+                    let tool = settled.tool_calls()[&ToolCallId::known("t")].clone();
+                    (tool.everywhere_asked().one().is_ok(), tool.unplaced())
+                };
+                assert_eq!(
+                    of(&[("main", "e"), ("half", "e")]),
+                    (true, Some(Unsure::Disputed))
+                );
+                assert_eq!(
+                    of(&[("half", "e"), ("none", "e")]),
+                    (false, Some(Unsure::Disputed))
+                );
+                assert_eq!(of(&[("main", "e"), ("child", "e")]), (false, None));
             }
         }
     }
@@ -9444,6 +10406,10 @@ pub mod domain {
         //! else the run it is told to be asked for in ─> Run       two of them ──> Unknown
         //! else ───────────────────────────────────────> Unknown
         //! ```
+        //!
+        //! A run that was told by a strand and cannot be said is `Unplaced`, with the reason: it is not the
+        //! session itself, and not unseen. A tool call can also be known to its client by another id
+        //! (`Scope::meant_by`).
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -9460,7 +10426,7 @@ pub mod domain {
         use super::told::{Told, Unsure};
 
         use super::words::{
-            AgentKey, CallId, CommitHash, PromptId, SessionId, ToolCallId, ToolName,
+            AgentKey, CallId, ClientName, CommitHash, PromptId, SessionId, ToolCallId, ToolName,
         };
 
         /// A call with what it comes to, and where it was made, worked out once.
@@ -9488,13 +10454,20 @@ pub mod domain {
             /// The tool calls the calls of each run asked for, and those the run asked for by no call that is
             /// known.
             asked_in: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
+            /// The tool calls each other id is said to be a name of.
+            named: BTreeMap<ToolCallId, Told<ToolCallId>>,
         }
 
         /// Who asked for a tool call: the one answer the way up, the rows, the work and the labels read.
+        /// `Unplaced`: a run asked for it, and which one cannot be said.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum WhoAsked<'a> {
             Call(&'a CallId),
             Run(&'a AskedIn),
+            Unplaced {
+                client: Option<&'a ClientName>,
+                why: Unsure,
+            },
             Unknown(Unsure),
         }
 
@@ -9781,6 +10754,12 @@ pub mod domain {
                         .entry(tool_call.clone())
                         .or_default()
                         .say(call.id().clone());
+                    for name in used.every_name().each() {
+                        self.named
+                            .entry(name.clone())
+                            .or_default()
+                            .say(tool_call.clone());
+                    }
                     // A copy of the response in another session tells of the subagents of that one.
                     for (session, agent) in sessions
                         .iter()
@@ -9818,10 +10797,16 @@ pub mod domain {
             /// has said which it asked for.
             fn takes_runs(&mut self) {
                 let (mut asked, mut sent) = (Vec::new(), Vec::new());
+                let mut named = Vec::new();
                 for (tool_call, used) in self.unasked.tool_calls() {
                     if let WhoAsked::Run(by) = self.who_asked(tool_call) {
                         asked.push((run_asking(by), tool_call.clone()));
                     }
+                    named.extend(
+                        used.every_name()
+                            .each()
+                            .map(|name| (name.clone(), tool_call.clone())),
+                    );
                     // Also of one that is told two ways: that it is not chosen between is said where it is
                     // asked who sent it.
                     for (by, to) in used
@@ -9843,6 +10828,9 @@ pub mod domain {
                 }
                 for (to, tool_call) in sent {
                     self.messages.entry(to).or_default().insert(tool_call);
+                }
+                for (name, tool_call) in named {
+                    self.named.entry(name).or_default().say(tool_call);
                 }
             }
 
@@ -9881,7 +10869,7 @@ pub mod domain {
             }
 
             /// Who asked for the tool call. A run is looked at only when no call is named; where two are named
-            /// on either step, none is taken.
+            /// on either step, none is taken. A run that cannot be said is told from none that is asked.
             pub fn who_asked(&self, tool_call: &ToolCallId) -> WhoAsked<'_> {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_who_asked(tool_call);
@@ -9899,6 +10887,12 @@ pub mod domain {
                         "{}",
                         "rsfx ensures failed: !matches!(result, WhoAsked::Unknown(Unsure::NotSeen)) || self.asked_by(tool_call) == Err(Unsure::NotSeen)"
                     );
+                    assert!(
+                        !matches!(result, WhoAsked::Unplaced { .. })
+                            || self.asked_by(tool_call) == Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: !matches!(result, WhoAsked::Unplaced { .. }) || self.asked_by(tool_call) == Err(Unsure::NotSeen)"
+                    );
                 }
                 result
             }
@@ -9907,17 +10901,51 @@ pub mod domain {
                 match self.asked_by(tool_call) {
                     Ok(call) => WhoAsked::Call(call),
                     Err(Unsure::Disputed) => WhoAsked::Unknown(Unsure::Disputed),
-                    Err(Unsure::NotSeen) => match self
-                        .unasked
-                        .tool_calls()
-                        .get(tool_call)
-                        .map(ToolUse::place_asked)
-                    {
-                        Some(Ok(asked)) => WhoAsked::Run(asked),
-                        Some(Err(unsure)) => WhoAsked::Unknown(unsure),
-                        None => WhoAsked::Unknown(Unsure::NotSeen),
-                    },
+                    Err(Unsure::NotSeen) => {
+                        let Some(used) = self.unasked.tool_calls().get(tool_call) else {
+                            return WhoAsked::Unknown(Unsure::NotSeen);
+                        };
+                        if let Some(why) = used.unplaced() {
+                            return WhoAsked::Unplaced {
+                                client: used.client_on(),
+                                why,
+                            };
+                        }
+                        match used.place_asked() {
+                            Ok(asked) => WhoAsked::Run(asked),
+                            Err(unsure) => WhoAsked::Unknown(unsure),
+                        }
+                    }
                 }
+            }
+
+            /// The tool call an id means: the one that has it, else the one its client knows by it. Two that
+            /// are known by one are not chosen between.
+            pub fn meant_by(&self, id: &ToolCallId) -> Result<&ToolCallId, Unsure> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_meant_by(id);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_err() || self.tool_calls().any(|one| Ok(one) == result),
+                        "{}",
+                        "rsfx ensures failed: result.is_err() || self.tool_calls().any(|one| Ok(one) == result)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_meant_by(&self, id: &ToolCallId) -> Result<&ToolCallId, Unsure> {
+                let own = self.asked.get_key_value(id).map(|(own, _)| own);
+                if let Some(own) = own.or_else(|| {
+                    self.unasked
+                        .tool_calls()
+                        .get_key_value(id)
+                        .map(|(own, _)| own)
+                }) {
+                    return Ok(own);
+                }
+                self.named.get(id).map_or(Err(Unsure::NotSeen), Told::one)
             }
 
             /// The call that asked for the tool call; that two are named is told from that none is.
@@ -10122,6 +11150,12 @@ pub mod domain {
                 for id in self.tool_calls() {
                     subjects.extend([Subject::ToolCall(id.clone()), Subject::MadeWith(id.clone())]);
                 }
+                // A label can be given with another id its client knows a tool call by.
+                subjects.extend(
+                    self.named
+                        .keys()
+                        .map(|name| Subject::MadeWith(name.clone())),
+                );
                 let mut agents: Vec<AgentKey> = Vec::new();
                 for settled in self.calls.values() {
                     subjects.insert(Subject::Call(settled.whole.id.clone()));
@@ -10219,7 +11253,8 @@ pub mod domain {
                 .statements()
                 .filter(|said| said.session == whole.session && said.run == Run::Main);
             let prompts: Told<&PromptId> = own.filter_map(|said| said.prompt.as_ref()).collect();
-            let within = placed(&whole.run, prompts.agreed().copied())?;
+            let Ok(run) = &whole.run else { return None };
+            let within = placed(run, prompts.agreed().copied())?;
             Some(RunKey {
                 session: whole.session.clone(),
                 within,
@@ -10726,6 +11761,8 @@ pub mod domain {
                     WhoAsked::Call(call) => (Some(call.clone()), None, None),
                     WhoAsked::Run(asked) => (None, Some(asked.by.clone()), None),
                     WhoAsked::Unknown(unsure) => (None, None, Some(unsure)),
+                    // No strand is told here.
+                    other @ WhoAsked::Unplaced { .. } => panic!("{other:?}"),
                 };
                 (who, scope.tool_of(&id).cloned())
             };
@@ -10946,6 +11983,8 @@ pub mod domain {
         //! - A go is not believed by its id alone: a tool call of it has to have started the subagent, or to
         //!   have sent it the message.
         //! - No time and no order is read.
+        //! - From a call or a tool call of which it cannot be said which run it is of there is no way, and it
+        //!   is said so (`without_a_run`): it is not taken for one of the session itself.
         //! - A way a record stops falls back to nothing. What began the subagent stands only while no record
         //!   says what the call answers, which tool call started it, or which call asked for that one, and
         //!   gives way to the records that say it.
@@ -10962,6 +12001,8 @@ pub mod domain {
 
         use super::subagent::Parent;
 
+        use super::told::Unsure;
+
         use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 
         /// Why the prompt a call served cannot be told.
@@ -10976,6 +12017,40 @@ pub mod domain {
             ToolCallNotSeen,
             Disputed,
             Loops,
+            /// Which run made it, or asked for it, cannot be said: nothing tells of it, or two tell
+            /// differently.
+            RunNotSeen,
+            RunDisputed,
+        }
+
+        /// The stop of a run that cannot be said.
+        fn untold(why: Unsure) -> Stop {
+            match why {
+                Unsure::NotSeen => Stop::RunNotSeen,
+                Unsure::Disputed => Stop::RunDisputed,
+            }
+        }
+
+        /// Why there is no way from what no run is told of: the one place that says it.
+        pub(super) fn without_a_run(why: Unsure) -> Served {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_without_a_run(why);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    matches!(result, Served::Stopped { at: None, .. }),
+                    "{}",
+                    "rsfx ensures failed: matches!(result, Served::Stopped { at: None, .. })"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_without_a_run(why: Unsure) -> Served {
+            Served::Stopped {
+                why: untold(why),
+                at: None,
+            }
         }
 
         /// By what the prompt was found.
@@ -11085,23 +12160,38 @@ pub mod domain {
                                 way: Way::Start,
                                 ..
                             },
-                            Run::Main
+                            Ok(Run::Main)
                         )
                     ),
                     "{}",
-                    "rsfx ensures failed: !matches!((&result, &whole.run), (Served::Prompt { way: Way::Start, .. }, Run::Main))"
+                    "rsfx ensures failed: !matches!((&result, &whole.run), (Served::Prompt { way: Way::Start, .. }, Ok(Run::Main)))"
                 );
                 assert!(
                     !matches!(&result, Served::Prompt { way: Way::Start, through, .. } if through.is_empty()),
                     "{}",
                     "rsfx ensures failed: !matches!(&result, Served::Prompt { way: Way::Start, through, .. } if through.is_empty())"
                 );
+                assert!(
+                    whole.run.is_ok()
+                        || matches!(
+                            result,
+                            Served::Stopped {
+                                why: Stop::RunNotSeen | Stop::RunDisputed,
+                                at: None
+                            }
+                        ),
+                    "{}",
+                    "rsfx ensures failed: whole.run.is_ok() || matches!(result, Served::Stopped { why: Stop::RunNotSeen | Stop::RunDisputed, at: None })"
+                );
             }
             result
         }
         #[allow(dead_code, clippy::all)]
         fn __rsfx_body_served(scope: &Scope, whole: &Whole) -> Served {
-            served_from(scope, &whole.session, Spot::Call(whole))
+            match whole.run {
+                Ok(_) => served_from(scope, &whole.session, Spot::Call(whole)),
+                Err(why) => without_a_run(why),
+            }
         }
 
         /// The prompt a tool call served that a run asked for, by no call that is known.
@@ -11220,7 +12310,15 @@ pub mod domain {
             };
             // The call that is followed, and the run it is followed in: another than its own of a copy.
             let mut of = whole;
-            let mut place = place_of(whole);
+            let mut place = match place_of(whole) {
+                Ok(place) => place,
+                Err(why) => {
+                    return Err(Stopped {
+                        why: untold(why),
+                        at: None,
+                    });
+                }
+            };
             let mut at = None;
             let mut seen = BTreeSet::new();
             loop {
@@ -11408,10 +12506,25 @@ pub mod domain {
         }
 
         /// The run the call says it was made in.
-        fn place_of(whole: &Whole) -> Parent {
+        fn place_of(whole: &Whole) -> Result<Parent, Unsure> {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_place_of(whole);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    result.is_ok() == whole.run.is_ok(),
+                    "{}",
+                    "rsfx ensures failed: result.is_ok() == whole.run.is_ok()"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_place_of(whole: &Whole) -> Result<Parent, Unsure> {
             match &whole.run {
-                Run::Main => Parent::Main,
-                Run::Agent { id, .. } => Parent::Agent(id.clone()),
+                Ok(Run::Main) => Ok(Parent::Main),
+                Ok(Run::Agent { id, .. }) => Ok(Parent::Agent(id.clone())),
+                Err(why) => Err(*why),
             }
         }
 
@@ -11438,6 +12551,7 @@ pub mod domain {
                     .map(Asking::Call)
                     .ok_or(Stop::ToolCallNotSeen),
                 WhoAsked::Run(asked) => Ok(Asking::Run(asked)),
+                WhoAsked::Unplaced { why, .. } => Err(untold(why)),
                 WhoAsked::Unknown(unsure) => {
                     told_or(Err(unsure), Stop::ToolCallNotSeen, Stop::Disputed)
                 }
@@ -11460,10 +12574,10 @@ pub mod domain {
             let why = match asked_to_start(scope, key) {
                 Ok(Asking::Run(asked)) => return Ok(place_of_asker(&asked.by)),
                 Ok(Asking::Call(settled))
-                    if !(place_of(&settled.whole) == Parent::Agent(key.agent.clone())
+                    if !(place_of(&settled.whole) == Ok(Parent::Agent(key.agent.clone()))
                         && settled.call.is_copy_of(key)) =>
                 {
-                    return Ok(place_of(&settled.whole));
+                    return place_of(&settled.whole).map_err(untold);
                 }
                 Ok(Asking::Call(_)) => Stop::StartNotSeen,
                 Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => why,
@@ -11531,7 +12645,9 @@ pub mod domain {
                 "{}",
                 "rsfx requires failed: *call.id() == whole.id"
             );
-            let mut place = place_of(whole);
+            let Ok(mut place) = place_of(whole) else {
+                return None;
+            };
             let mut seen = BTreeSet::new();
             while let Parent::Agent(agent) = &place {
                 let key = AgentKey {
@@ -11598,16 +12714,16 @@ pub mod domain {
             #[cfg(debug_assertions)]
             {
                 assert!(
-                    result.is_none() || !matches!(whole.run, Run::Main),
+                    result.is_none() || matches!(whole.run, Ok(Run::Agent { .. })),
                     "{}",
-                    "rsfx ensures failed: result.is_none() || !matches!(whole.run, Run::Main)"
+                    "rsfx ensures failed: result.is_none() || matches!(whole.run, Ok(Run::Agent { .. }))"
                 );
             }
             result
         }
         #[allow(dead_code, clippy::all)]
         fn __rsfx_body_started_by<'a>(scope: &'a Scope, whole: &Whole) -> Option<&'a ToolCallId> {
-            let Run::Agent { id, .. } = &whole.run else {
+            let Ok(Run::Agent { id, .. }) = &whole.run else {
                 return None;
             };
             starter(scope, &whole.session, id)
@@ -11669,15 +12785,22 @@ pub mod domain {
                     "rsfx ensures failed: result.as_ref().is_none_or(|on| matches!(on, Subject::Prompt(_) | Subject::Agent(_)))"
                 );
                 assert!(
-                    result.is_none() || !matches!(scope.who_asked(tool_call), WhoAsked::Unknown(_)),
+                    result.is_none()
+                        || scope.meant_by(tool_call).is_ok_and(|one| !matches!(
+                            scope.who_asked(one),
+                            WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)
+                        )),
                     "{}",
-                    "rsfx ensures failed: result.is_none() || !matches!(scope.who_asked(tool_call), WhoAsked::Unknown(_))"
+                    "rsfx ensures failed: result.is_none() || scope.meant_by(tool_call).is_ok_and(|one| !matches!(scope.who_asked(one), WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)))"
                 );
             }
             result
         }
         #[allow(dead_code, clippy::all)]
         fn __rsfx_body_made_with(scope: &Scope, tool_call: &ToolCallId) -> Option<Subject> {
+            let Ok(tool_call) = scope.meant_by(tool_call) else {
+                return None;
+            };
             let Ok(asking) = asking(scope, tool_call) else {
                 return None;
             };
@@ -11944,7 +13067,9 @@ pub mod domain {
                         served_in(&scope, asked),
                         asker_started_by(&scope, asked).cloned(),
                     ),
-                    other @ (WhoAsked::Call(_) | WhoAsked::Unknown(_)) => panic!("{other:?}"),
+                    other @ (WhoAsked::Call(_)
+                    | WhoAsked::Unplaced { .. }
+                    | WhoAsked::Unknown(_)) => panic!("{other:?}"),
                 };
                 assert_eq!(
                     of("t"),
@@ -12668,7 +13793,7 @@ pub mod domain {
                             }
                             false
                         }
-                        WhoAsked::Unknown(_) => false,
+                        WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_) => false,
                     };
                     if !has_a_row {
                         aims.of_no_call
@@ -13016,7 +14141,9 @@ pub mod domain {
                     let call = match scope.who_asked(tool_call) {
                         WhoAsked::Call(id) => scope.call(id),
                         WhoAsked::Run(_) => None,
-                        WhoAsked::Unknown(why) => panic!("{tool_call}: {why:?}"),
+                        other @ (WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)) => {
+                            panic!("{tool_call}: {other:?}")
+                        }
                     };
                     let of = call.map(|settled| (settled, &served[&settled.whole.id]));
                     (tool_call.to_string(), aims.of_tool_call(tool_call, of))
@@ -14028,7 +15155,10 @@ pub mod domain {
 
         use super::route::{
             Served, asker_started_by, carried, lineage, served, served_in, started_by,
+            without_a_run,
         };
+
+        use super::told::Unsure;
 
         use super::rules::{Field, Observed, OfRun, When};
 
@@ -14041,8 +15171,9 @@ pub mod domain {
         use super::tag::Tag;
 
         use super::words::{
-            AccountAt, AccountId, AccountName, CallId, ChartId, GroupName, LabelId, LineId, Moment,
-            PromptId, ReportedCost, RuleName, RulesId, ToolCallId, ToolName, Writer,
+            AccountAt, AccountId, AccountName, CallId, ChartId, ClientName, GroupName, LabelId,
+            LineId, Moment, PromptId, ReportedCost, RuleName, RulesId, ToolCallId, ToolName,
+            Writer,
         };
 
         /// Everything the rows are made with that is not a call: read once, and small however long the
@@ -14156,6 +15287,12 @@ pub mod domain {
                 asked: AskedIn,
                 served: Served,
                 started_by: Option<ToolCallId>,
+            },
+            /// A run, and it cannot be said which.
+            Unplaced {
+                client: Option<ClientName>,
+                why: Unsure,
+                served: Served,
             },
             Unknown,
         }
@@ -14318,7 +15455,7 @@ pub mod domain {
                 // That no call, or more than one, is told to have asked for it is `Why::NoCall`.
                 let call = match who {
                     WhoAsked::Call(call) => self.scope.call(call),
-                    WhoAsked::Run(_) | WhoAsked::Unknown(_) => None,
+                    WhoAsked::Run(_) | WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_) => None,
                 };
                 let asked_by = call.map(|settled| (settled, self.served(settled)));
                 let of = asked_by
@@ -14344,6 +15481,11 @@ pub mod domain {
                             started_by,
                         }
                     }
+                    (None, WhoAsked::Unplaced { client, why }) => AskedBy::Unplaced {
+                        client: client.cloned(),
+                        why,
+                        served: without_a_run(why),
+                    },
                     (None, WhoAsked::Call(_) | WhoAsked::Unknown(_)) => AskedBy::Unknown,
                 };
                 Row::ToolCall(Box::new(ToolCallRow {
@@ -14383,7 +15525,7 @@ pub mod domain {
                     for (tag, label) in self.standing.tags(subject) {
                         tags.entry(tag.clone())
                             .or_default()
-                            .insert(by_label(label, subject, served));
+                            .insert(by_label(self.scope, label, subject, served));
                     }
                 }
                 if let Placed::Given { named, source, .. } = &placed {
@@ -14433,7 +15575,7 @@ pub mod domain {
                 if let Some((subject, named, label)) = self.standing.account(on) {
                     // It decides also when the chart in use cannot tell its account: another one would say
                     // something it was given over.
-                    let source = by_label(label, subject, of.map(|(_, served)| served));
+                    let source = by_label(self.scope, label, subject, of.map(|(_, served)| served));
                     return self
                         .given(named, source)
                         .unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
@@ -14445,8 +15587,9 @@ pub mod domain {
                 let placed = ruling.placed();
                 let whole = &settled.whole;
                 let run = match &whole.run {
-                    Run::Main => OfRun::Main,
-                    Run::Agent { name, .. } => OfRun::Agent(name.as_ref()),
+                    Ok(Run::Main) => OfRun::Main,
+                    Ok(Run::Agent { name, .. }) => OfRun::Agent(name.as_ref()),
+                    Err(Unsure::NotSeen | Unsure::Disputed) => OfRun::Untold,
                 };
                 let seen = Observed {
                     model: whole.model.as_ref(),
@@ -14519,7 +15662,7 @@ pub mod domain {
 
         /// The label as the source of a row, as sure there as it is and no surer than the way it came by.
         /// `on` is what it holds on: a label given with a tool call keeps that as its own subject.
-        fn by_label(label: &Label, on: &Subject, served: Option<&Served>) -> Source {
+        fn by_label(scope: &Scope, label: &Label, on: &Subject, served: Option<&Served>) -> Source {
             let evidence = label.evidence();
             // The records alone lead to everything a label can be on but a prompt.
             let way = if let (Subject::Prompt(prompt), Some(served)) = (on, served) {
@@ -14528,7 +15671,11 @@ pub mod domain {
                 Strength::Record
             };
             let made_with = match label.subject() {
-                Subject::MadeWith(tool_call) => Some(tool_call.clone()),
+                // The tool call it means, so that a reader finds its row; as it was given, where none is.
+                Subject::MadeWith(tool_call) => Some(match scope.meant_by(tool_call) {
+                    Ok(meant) => meant.clone(),
+                    Err(Unsure::NotSeen | Unsure::Disputed) => tool_call.clone(),
+                }),
                 Subject::Call(_)
                 | Subject::ToolCall(_)
                 | Subject::Agent(_)
@@ -14640,8 +15787,10 @@ pub mod domain {
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_prompt_without_an_account(&self) -> Option<&PromptId> {
                 match (&self.whole.run, &self.marks.placed) {
-                    (Run::Main, Placed::Unlabelled(_)) => self.carried.as_ref(),
-                    (Run::Main, Placed::Given { .. }) | (Run::Agent { .. }, _) => None,
+                    (Ok(Run::Main), Placed::Unlabelled(_)) => self.carried.as_ref(),
+                    (Ok(Run::Main), Placed::Given { .. }) | (Ok(Run::Agent { .. }) | Err(_), _) => {
+                        None
+                    }
                 }
             }
         }
@@ -15106,7 +16255,7 @@ pub mod domain {
                 let both = copy.call("c", None, Some("p"));
                 for records in [both.turned(), both] {
                     let row = row(&records, &sets, "c");
-                    assert_eq!(row.whole.run, Run::Main);
+                    assert_eq!(row.whole.run, Ok(Run::Main));
                     assert_eq!(row.served.prompt(), Some(&prompt("p")));
                     assert_eq!(tags(&row.marks), ["made"]);
                 }
@@ -15670,6 +16819,8 @@ pub mod ports {
 
     use crate::domain::seen::Sighting;
 
+    use crate::domain::strand::Strand;
+
     use crate::domain::subagent::Subagent;
 
     use crate::domain::unkept::Unkept;
@@ -15815,16 +16966,20 @@ pub mod ports {
             &mut self,
             calls: Vec<Call>,
             unasked: Unasked,
+            strands: Vec<Strand>,
             unread: Vec<Unread>,
             read_since: BTreeSet<Digest>,
             seen: BTreeSet<Sighting>,
         ) -> Result<(), RepositoryFailed>;
+        /// The strands that are told to be of one of these sessions, or known by one.
+        fn strands(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Strand>, RepositoryFailed>;
         /// What was seen while the work of these sessions went on.
         fn seen_in(
             &self,
             sessions: &BTreeSet<SessionId>,
         ) -> Result<BTreeSet<Sighting>, RepositoryFailed>;
-        /// Every session a call is told in, or a tool call is told to have been asked for in.
+        /// Every session a call is told in, or a tool call is told to have been asked for in, and those
+        /// that strands name.
         fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
         /// The prompts a session itself made a call in at this moment or later, the one of the last call
         /// first. How many calls other sessions made costs nothing.
@@ -15844,15 +16999,17 @@ pub mod ports {
         /// What one id ties: the sessions of a call that is told in more than one; those of a notice and
         /// of the calls and the runs that asked for the tool call it is about; and the sessions of all
         /// calls and runs that are said to have asked for one tool call, with those of the calls that no
-        /// path told of.
+        /// path told of. A strand ties the session all of it belongs to with its own, and a tool call
+        /// that was asked for on a strand is tied as one asked for in the sessions of the strand.
         fn shared(&self) -> Result<Vec<Family>, RepositoryFailed>;
         /// The calls told in these sessions.
         fn of_sessions(
             &self,
             sessions: &BTreeSet<SessionId>,
         ) -> Result<Vec<Call>, RepositoryFailed>;
-        /// What is told of the tool calls that a run of these sessions asked for, with where that was: but
-        /// for their commits, which `unasked` has. How many there are in other sessions costs nothing.
+        /// What is told of the tool calls that a run of these sessions asked for, with where that was, and
+        /// of those asked for on a strand of these sessions: but for their commits, which `unasked` has.
+        /// How many there are in other sessions costs nothing.
         fn asked_in(&self, sessions: &BTreeSet<SessionId>) -> Result<Unasked, RepositoryFailed>;
         /// The commits that are told of tool calls beside a call that asked for them. The call can be held.
         fn unasked(&self) -> Result<Unasked, RepositoryFailed>;
@@ -16535,6 +17692,8 @@ pub mod app {
 
         use crate::domain::seen::Sighting;
 
+        use crate::domain::strand::Strand;
+
         use crate::domain::subagent::Subagent;
 
         use crate::domain::words::{AgentKey, CallId, Digest, PromptId};
@@ -16550,6 +17709,8 @@ pub mod app {
             pub calls: Vec<Call>,
             /// Of tool calls, where it does not say which call asked for them.
             pub unasked: Unasked,
+            /// Of strands: ids of runs that say which session and which run only together.
+            pub strands: Vec<Strand>,
             /// Of subagents.
             pub subagents: Vec<Subagent>,
             /// What could not be read of it.
@@ -16566,6 +17727,7 @@ pub mod app {
                 let Told {
                     calls,
                     unasked,
+                    strands,
                     subagents,
                     unread,
                     read_since,
@@ -16573,10 +17735,90 @@ pub mod app {
                 } = self;
                 calls.is_empty()
                     && unasked.is_empty()
+                    && strands.is_empty()
                     && subagents.is_empty()
                     && unread.is_empty()
                     && read_since.is_empty()
                     && seen.is_empty()
+            }
+
+            /// Takes in what another part of the same source tells. Nothing is joined here that
+            /// [`take`] joins: two of one id stay two until then.
+            pub fn join(&mut self, other: Told) {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = self.calls.len() + other.calls.len();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_1 = self.subagents.len() + other.subagents.len();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_2 = self.strands.len() + other.strands.len();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_3 = self.unread.len() + other.unread.len();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_4 = self.unasked.is_empty() && other.unasked.is_empty();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_5 = other.read_since.clone();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_6 = other.seen.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_join(other);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        self.calls.len() == __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: self.calls.len() == old(self.calls.len() + other.calls.len())"
+                    );
+                    assert!(
+                        self.subagents.len() == __rsfx_old_1,
+                        "{}",
+                        "rsfx ensures failed: self.subagents.len() == old(self.subagents.len() + other.subagents.len())"
+                    );
+                    assert!(
+                        self.strands.len() == __rsfx_old_2,
+                        "{}",
+                        "rsfx ensures failed: self.strands.len() == old(self.strands.len() + other.strands.len())"
+                    );
+                    assert!(
+                        self.unread.len() == __rsfx_old_3,
+                        "{}",
+                        "rsfx ensures failed: self.unread.len() == old(self.unread.len() + other.unread.len())"
+                    );
+                    assert!(
+                        self.unasked.is_empty() == __rsfx_old_4,
+                        "{}",
+                        "rsfx ensures failed: self.unasked.is_empty() == old(self.unasked.is_empty() && other.unasked.is_empty())"
+                    );
+                    assert!(
+                        self.read_since.is_superset(&__rsfx_old_5),
+                        "{}",
+                        "rsfx ensures failed: self.read_since.is_superset(&old(other.read_since.clone()))"
+                    );
+                    assert!(
+                        self.seen.is_superset(&__rsfx_old_6),
+                        "{}",
+                        "rsfx ensures failed: self.seen.is_superset(&old(other.seen.clone()))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_join(&mut self, other: Told) {
+                let Told {
+                    calls,
+                    unasked,
+                    strands,
+                    subagents,
+                    unread,
+                    read_since,
+                    seen,
+                } = other;
+                self.calls.extend(calls);
+                self.unasked.join(unasked);
+                self.strands.extend(strands);
+                self.subagents.extend(subagents);
+                self.unread.extend(unread);
+                self.read_since.extend(read_since);
+                self.seen.extend(seen);
             }
         }
 
@@ -16624,6 +17866,7 @@ pub mod app {
             let Told {
                 calls,
                 unasked,
+                strands,
                 subagents,
                 unread,
                 read_since,
@@ -16652,6 +17895,7 @@ pub mod app {
             __eff_CallRepository.take(
                 each.into_values().collect(),
                 unasked,
+                strands,
                 unread,
                 read_since,
                 seen,
@@ -16849,6 +18093,8 @@ pub mod app {
 
         use crate::domain::standing::{Given, Standing, Waiting};
 
+        use crate::domain::strand::Strands;
+
         use crate::domain::subagent::Subagent;
 
         use crate::domain::words::{Moment, PromptId, SessionId};
@@ -16922,6 +18168,9 @@ pub mod app {
                 } else {
                     unasked.asked_by(&calls)
                 });
+                // What was told by strands is said of sessions and runs here, before anything reads it.
+                let strands = Strands::of(__eff_CallRepository.strands(&family.sessions)?);
+                let (calls, ours) = strands.settled(calls, ours);
                 let subagents = __eff_SubagentRepository.of_sessions(&family.sessions)?;
                 let seen = Sightings::of(__eff_CallRepository.seen_in(&family.sessions)?);
                 write_scope(

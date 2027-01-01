@@ -29,10 +29,10 @@ use tokenprobe_core::domain::words::{
 };
 
 use crate::adapters::claude_code::hook::NotAnInput;
-use crate::adapters::claude_code::json::{Member, Obj};
 use crate::adapters::claude_code::record::{repo_of, worktree_in};
 use crate::adapters::claude_code::repos::{Dir, Repos};
 use crate::adapters::claude_code::settings::wanted::event;
+use crate::adapters::wire::json::{Member, Obj};
 
 /// The path the hooks of a place are sent to.
 pub const PATH: &str = "/v1/hooks/claude-code";

@@ -44,7 +44,7 @@ use tokenprobe_core::domain::words::{AgentId, PromptId, ToolCallId};
 
 use super::line::{Block, Head};
 use super::skill::{Load, load_of};
-use crate::adapters::claude_code::json::{Member, Obj};
+use crate::adapters::wire::json::{Member, Obj};
 
 /// The id of a line, as the line itself or another one gives it. A blank one names no line, so it
 /// cannot be used, as one that is not text cannot.

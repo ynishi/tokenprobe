@@ -4,7 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tokenprobe::adapters::claude_code::event::{Decoded, decode};
+use tokenprobe::adapters::claude_code::event::Decoded;
+use tokenprobe::adapters::{Agent, decode_logs};
 use tokenprobe_core::domain::call::{Path as Told, Run, Statement};
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{AgentId, Moment};
@@ -13,6 +14,15 @@ const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/claude_code_events"
 );
+
+/// What a body told, all of which is of Claude Code.
+fn decode(body: &[u8], at: Moment) -> Decoded {
+    let mut parts = decode_logs(body, at);
+    let (Some((Agent::ClaudeCode, decoded)), true) = (parts.pop(), parts.is_empty()) else {
+        panic!("one part, of Claude Code")
+    };
+    decoded
+}
 
 fn fixture(name: &str) -> Decoded {
     let body = fs::read(Path::new(FIXTURES).join(name)).expect("a fixture");

@@ -21,7 +21,7 @@ use serde::Deserialize;
 use tokenprobe_core::domain::call::{Commit, How};
 use tokenprobe_core::domain::words::{CommitHash, ToolCallId};
 
-use crate::adapters::claude_code::json::{Member, Obj, unbuffered};
+use crate::adapters::wire::json::{Member, Obj, unbuffered};
 
 /// Of the result of a tool call, what it says of git and of a workflow alone.
 #[derive(Deserialize, Default)]

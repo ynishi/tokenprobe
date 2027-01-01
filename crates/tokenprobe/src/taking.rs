@@ -272,7 +272,11 @@ mod tests {
     fn told(call: &str) -> Told {
         let events = include_str!("../tests/fixtures/claude_code_events/two_prompts_events.json");
         let events = events.replace("req_", &format!("req_{call}_"));
-        decode_logs(events.as_bytes(), Moment::at(7)).told
+        let mut told = Told::default();
+        for (_, part) in decode_logs(events.as_bytes(), Moment::at(7)) {
+            told.join(part.told);
+        }
+        told
     }
 
     fn receive(store: &Store, call: &str) {

@@ -46,8 +46,6 @@ use crate::taking::{TakenIn, Taking};
 pub(super) enum Message {
     /// The body of a request that passed the guard.
     Delivery {
-        /// Whose events it holds.
-        from: Agent,
         body: Bytes,
         /// When it was handed over.
         since: Instant,
@@ -81,6 +79,9 @@ pub(super) struct Tally {
     pub(super) calls: u64,
     /// The tool calls told with the call that asked for them, counted in the same way.
     pub(super) tool_calls: u64,
+    /// The tool calls told with the run that asked for them, where no call is named, counted in the
+    /// same way.
+    pub(super) asked_by_runs: u64,
     pub(super) unreadable: u64,
     pub(super) without_id: u64,
     /// The tool results that did not say which call asked for their tool call.
@@ -133,20 +134,15 @@ pub(super) fn run(
     };
     while let Ok(message) = from.recv() {
         match message {
-            // Its own name: `from` is the channel.
-            Message::Delivery {
-                from: agent,
-                body,
-                since,
-                kept,
-            } => {
-                let is_kept = keeper.take(agent, &body, since);
+            Message::Delivery { body, since, kept } => {
+                let is_kept = keeper.take(&body, since);
                 // The request can be gone; what was kept of it stays.
                 let _ = kept.send(is_kept);
                 if is_kept {
                     tell(std::mem::take(&mut keeper.came));
                 }
             }
+            // Its own name: `from` is the channel.
             Message::Place {
                 from: agent,
                 sighting,
@@ -182,8 +178,12 @@ pub(super) fn run(
     }
 }
 
-/// The sessions something is told of by an agent: whose records are to be looked at.
+/// The sessions something is told of by an agent: whose records are to be looked at. None of one
+/// whose records are not read.
 fn sessions_of(from: Agent, told: &Told) -> BTreeSet<Signalled> {
+    let Some(from) = from.recorded() else {
+        return BTreeSet::new();
+    };
     let of_calls = told.calls.iter().flat_map(|call| call.statements());
     let of_calls = of_calls.map(|said| &said.session);
     let of_subagents = told.subagents.iter().map(|one| &one.key().session);
@@ -242,7 +242,8 @@ impl Keeper {
             seen: BTreeSet::from([sighting]),
             ..Told::default()
         };
-        match self.keep(from, &told, since) {
+        let came = sessions_of(from, &told);
+        match self.keep(&told, came, since) {
             Ok(()) => {
                 self.tally.places += 1;
                 self.tally.branches_unsaid += u64::from(branch_unsaid);
@@ -270,32 +271,44 @@ impl Keeper {
         }
     }
 
-    /// Keeps what a delivery of `from` that came at `since` tells. Whether the event log took it.
-    fn take(&mut self, from: Agent, body: &[u8], since: Instant) -> bool {
+    /// Keeps what a delivery that came at `since` tells, all its parts as one or none. Whether the
+    /// event log took it.
+    fn take(&mut self, body: &[u8], since: Instant) -> bool {
         // Without the time, what cannot be read would be kept as received at a time that is not so.
         let at = match (self.clock)() {
             Ok(at) => at,
             Err(why) => return self.not_kept(why),
         };
-        let Decoded {
-            told,
-            unused,
-            without_id,
-            untied,
-        } = decode_logs(body, at);
-        for input in &told.unread {
-            say(&format!("a record could not be read: {}", input.why));
+        let mut told = Told::default();
+        let mut came = BTreeSet::new();
+        let mut unused = Unused::default();
+        for (from, part) in decode_logs(body, at) {
+            let Decoded {
+                told: of_part,
+                unused: left_out,
+                without_id,
+                untied,
+            } = part;
+            for input in &of_part.unread {
+                say(&format!("a record could not be read: {}", input.why));
+            }
+            self.tally.unreadable += of_part.unread.len() as u64;
+            self.tally.without_id += without_id;
+            self.tally.untied += untied;
+            unused.add(left_out);
+            came.extend(sessions_of(from, &of_part));
+            told.join(of_part);
         }
-        self.tally.unreadable += told.unread.len() as u64;
-        self.tally.without_id += without_id;
-        self.tally.untied += untied;
-        match self.keep(from, &told, since) {
+        match self.keep(&told, came, since) {
             Ok(()) => {
                 let calls = told.calls.iter();
                 self.tally.calls += calls.clone().filter(|call| call.is_told()).count() as u64;
                 self.tally.tool_calls += calls
                     .map(|call| call.tool_calls().len() as u64)
                     .sum::<u64>();
+                let asked = told.unasked.tool_calls().values();
+                let by_runs = asked.filter(|tool| tool.every_strand().each().next().is_some());
+                self.tally.asked_by_runs += by_runs.count() as u64;
                 self.tally.unused.add(unused);
                 true
             }
@@ -311,8 +324,14 @@ impl Keeper {
         false
     }
 
-    /// Puts what a delivery tells into the event log.
-    fn keep(&mut self, from: Agent, told: &Told, since: Instant) -> Result<(), Box<dyn Error>> {
+    /// Puts what a delivery tells into the event log; `came` are the sessions of it whose records
+    /// are then to be looked at.
+    fn keep(
+        &mut self,
+        told: &Told,
+        came: BTreeSet<Signalled>,
+        since: Instant,
+    ) -> Result<(), Box<dyn Error>> {
         if told.is_empty() {
             return Ok(());
         }
@@ -321,7 +340,7 @@ impl Keeper {
             return Err("it waited too long behind other deliveries".into());
         }
         self.events.append(told)?;
-        self.came.extend(sessions_of(from, told));
+        self.came.extend(came);
         Ok(())
     }
 }
@@ -353,10 +372,10 @@ mod tests {
         let Some(since) = Instant::now().checked_sub(LOCK_WAIT) else {
             return;
         };
-        assert!(!keeper.take(Agent::ClaudeCode, b"no json", since));
+        assert!(!keeper.take(b"no json", since));
         assert_eq!(keeper.tally.failed, 1);
         assert!(!store.exists());
-        assert!(keeper.take(Agent::ClaudeCode, b"no json", Instant::now()));
+        assert!(keeper.take(b"no json", Instant::now()));
         assert_eq!((keeper.tally.failed, keeper.tally.unreadable), (1, 2));
         done(&store);
     }
@@ -366,11 +385,11 @@ mod tests {
     fn a_delivery_is_not_kept_while_the_clock_cannot_be_read() {
         let (mut keeper, store) = keeper("clock");
         keeper.clock = || Err("the clock cannot be read");
-        assert!(!keeper.take(Agent::ClaudeCode, b"no json", Instant::now()));
+        assert!(!keeper.take(b"no json", Instant::now()));
         assert_eq!((keeper.tally.failed, keeper.tally.unreadable), (1, 0));
         assert!(!store.exists());
         keeper.clock = now;
-        assert!(keeper.take(Agent::ClaudeCode, b"no json", Instant::now()));
+        assert!(keeper.take(b"no json", Instant::now()));
         assert_eq!((keeper.tally.failed, keeper.tally.unreadable), (1, 1));
         done(&store);
     }

@@ -27,9 +27,10 @@ use tokenprobe_core::domain::row::{
 };
 use tokenprobe_core::domain::rules::{self, When};
 use tokenprobe_core::domain::tag::Tag;
+use tokenprobe_core::domain::told::Unsure;
 use tokenprobe_core::domain::words::{
     AccountAt, AccountId, AccountName, AgentId, AgentName, Basis, BranchName, CallId, ChartId,
-    CommitHash, GroupName, LabelId, LineId, Model, Moment, PromptId, Purpose, RepoName,
+    ClientName, CommitHash, GroupName, LabelId, LineId, Model, Moment, PromptId, Purpose, RepoName,
     ReportedCost, RuleName, RulesId, SessionId, SkillName, ToolCallId, ToolName, VersionId,
     WorktreeName, Writer,
 };
@@ -247,7 +248,7 @@ fn whole(run: Run, paths: Paths) -> Whole {
     Whole {
         id: word!(CallId, Call, 2),
         session: word!(SessionId, Session, 2),
-        run,
+        run: Ok(run),
         carried_prompt: Some(word!(PromptId, Prompt, 3)),
         model: Some(word!(Model, Model, 1)),
         purpose: Some(word!(Purpose, Purpose, 2)),
@@ -374,6 +375,16 @@ fn all() -> Vec<Row> {
             stopped(),
             Placed::Unlabelled(other_chart),
             Aim::Several(Several::WorkedOn(places)),
+        ),
+        // One of which it cannot be said which run it is of.
+        call(
+            Whole {
+                run: Err(Unsure::NotSeen),
+                ..main(Paths::EventsAlone)
+            },
+            stopped(),
+            Placed::Unlabelled(Why::NoCall),
+            Aim::Untold,
         ),
     ];
     let tool_calls = [
@@ -698,4 +709,44 @@ fn the_client_of_a_tool_call_nothing_is_known_of_is_null() {
     row.asked_by = AskedBy::Unknown;
     let line = rows::row(&Row::ToolCall(row), &Handed::all());
     assert_eq!(line.get("client"), Some(&serde_json::Value::Null));
+}
+
+/// A run that cannot be said is written with why, never as the session itself; the row of a tool call
+/// that such a run asked for says its client and no session.
+#[test]
+fn a_run_that_cannot_be_said_is_written_with_why() {
+    let whole = Whole {
+        run: Err(Unsure::Disputed),
+        ..whole(Run::Main, Paths::EventsAlone)
+    };
+    let row = Row::Call(Box::new(call(
+        whole,
+        stopped(),
+        Placed::Unlabelled(Why::NoCall),
+        Aim::Untold,
+    )));
+    let line = rows::row(&row, &Handed::all());
+    assert_eq!(line["run"], serde_json::json!({ "untold": "disputed" }));
+
+    let mut row = tool_call(of_an_agent(), served(), labelled_tool_call(), Aim::Untold);
+    row.asked_by = AskedBy::Unplaced {
+        client: Some(ClientName::new("acme").expect("a word")),
+        why: Unsure::NotSeen,
+        served: Served::Stopped {
+            why: Stop::RunNotSeen,
+            at: None,
+        },
+    };
+    let line = rows::row(&Row::ToolCall(Box::new(row)), &Handed::all());
+    assert_eq!(line["run"], serde_json::json!({ "untold": "not_seen" }));
+    assert_eq!(line["serves"]["stopped"], "run_not_seen");
+    assert_eq!(line["serves"]["at"], serde_json::Value::Null);
+    assert_eq!(line["client"], "acme");
+    assert!(line["tool"].is_string());
+    assert_eq!(line["session"], serde_json::Value::Null);
+    assert_eq!(line["asked_by"], serde_json::Value::Null);
+}
+
+fn labelled_tool_call() -> Placed {
+    labelled(Subject::ToolCall(word!(ToolCallId, ToolCall, 7)))
 }

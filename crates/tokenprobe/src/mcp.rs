@@ -18,9 +18,12 @@
 //! a ledger is there, they are those of the provided chart; the first label makes its files.
 //! Neither asks anything of the calls, so a long ledger makes no label wait.
 //!
-//! The server does not know which agent it serves. What `_meta` says of the tool call
+//! The server is not told which agent it serves. What `_meta` says of the tool call
 //! ([`tool_call_in`](crate::adapters::tool_call_in)) and the accounts it does not offer
-//! ([`around_the_work`](crate::adapters::around_the_work)) are asked of all of them.
+//! ([`around_the_work`](crate::adapters::around_the_work)) are asked of all of them. What the tool
+//! says a label covers goes by the name the client gives itself
+//! ([`covers`](crate::adapters::covers)). A label whose tool call is named in a form no document
+//! promises is kept as an estimate (REQ-49).
 //!
 //! What the tool could not do is its result, marked as an error, with what to do about it; so is
 //! an argument it cannot take, named. An error of the protocol is only for a message it cannot
@@ -159,7 +162,7 @@ fn answer(line: &str, ledger: &Path, writer: &mut String) -> Option<Value> {
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": [tool(ledger)] }),
+        "tools/list" => json!({ "tools": [tool(ledger, writer)] }),
         "tools/call" => {
             if params["name"] != LABEL {
                 return Some(failed(id, INVALID_PARAMS, "the server has no such tool"));
@@ -188,9 +191,14 @@ fn failed(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// What a label covers, as it is said to a client for which nothing else is held.
+const COVERS: &str = "Say what the work you are doing is for, once, when you start it. It covers \
+                      the whole prompt you are in and the subagents you start; called by a \
+                      subagent, it covers that subagent.";
+
 /// The tool, with the accounts to choose from in its description, so that an agent picks one
-/// without asking first.
-fn tool(ledger: &Path) -> Value {
+/// without asking first. What it says a label covers is of the client that gave this name.
+fn tool(ledger: &Path, client: &str) -> Value {
     let accounts = match accounts(ledger) {
         Err(error) => format!("The accounts cannot be read: {error}."),
         Ok(accounts) if accounts.is_empty() => {
@@ -201,9 +209,8 @@ fn tool(ledger: &Path) -> Value {
     json!({
         "name": LABEL,
         "description": format!(
-            "Say what the work you are doing is for, once, when you start it. It covers the \
-             whole prompt you are in and the subagents you start; called by a subagent, it \
-             covers that subagent. Call it beside your first other tool calls. {accounts}"
+            "{} Call it beside your first other tool calls. {accounts}",
+            adapters::covers(client).unwrap_or(COVERS)
         ),
         "inputSchema": Arguments::schema(),
     })
@@ -236,6 +243,8 @@ fn label(
     writer: &str,
 ) -> Result<String, Box<dyn Error>> {
     let mut within = None;
+    // A subagent that is named rests on nothing of the request.
+    let mut strength = Strength::Record;
     let subject = match (&arguments.agent, tool_call) {
         (Some(agent), _) => {
             Subject::Agent(AgentId::new(agent).map_err(|error| format!("agent: {error}"))?)
@@ -246,8 +255,10 @@ fn label(
                 member,
                 id,
                 within: said,
+                strength: held,
             }),
         ) => {
+            strength = held;
             let id = id
                 .as_str()
                 .ok_or_else(|| format!("{member}: the id of this tool call is not a text"))?;
@@ -288,7 +299,7 @@ fn label(
     if let Some((tool_call, placed)) = within {
         app::label::placed(tool_call, placed, &mut store.labels())?;
     }
-    Ok(said_of(give(&store, &wanted, &by, Strength::Record)?))
+    Ok(said_of(give(&store, &wanted, &by, strength)?))
 }
 
 #[cfg(test)]
@@ -323,8 +334,8 @@ mod tests {
             "additionalProperties": false,
         });
         assert_eq!(Arguments::schema(), expected);
-        let tool = tool(&std::env::temp_dir().join("tokenprobe_no_ledger.jsonl"));
-        assert_eq!(tool["inputSchema"], expected);
+        let ledger = std::env::temp_dir().join("tokenprobe_no_ledger.jsonl");
+        assert_eq!(tool(&ledger, UNNAMED)["inputSchema"], expected);
     }
 
     /// What the schema offers is taken as it says.

@@ -1,8 +1,9 @@
-//! `listen`: receives the events Claude Code sends while it works, at this machine's loopback
-//! address alone, and keeps the calls they tell of and which call asked for which tool call. After
-//! each it reads on in the session records of that session. So a label an agent gives through `mcp`
-//! while the session runs is on the rows with no import (ADR-170), and so is what the records alone
-//! say (ADR-182).
+//! `listen`: receives the events Claude Code and the Antigravity CLI send while they work, at this
+//! machine's loopback address alone, and keeps the calls they tell of and which call, or which run,
+//! asked for which tool call. After each of Claude Code it reads on in the session records of that
+//! session. So a label an agent gives through `mcp` while the session runs is on the rows with no
+//! import (ADR-170), and so is what the records alone say (ADR-182). No record of the Antigravity
+//! CLI is read (ADR-187).
 //!
 //! ```text
 //! a connection ─> headers of a request, within HEAD_WAIT of their first bytes ─> what is asked for
@@ -21,9 +22,10 @@
 //! ```
 //!
 //! Which agent's a request is, its path says: there is a path for the hooks of a place of each
-//! ([`Agent::place_path`]). Claude Code sends the input of its hook there; of Codex the command `hook`
-//! sends the ids and the directory of it, or the name of the member it lacks where it tells no place.
-//! That of the log export is one, whose deliveries are those of [`crate::adapters::OF_LOGS`].
+//! ([`Hooked::place_path`]). Claude Code sends the input of its hook there; of Codex the command
+//! `hook` sends the ids and the directory of it, or the name of the member it lacks where it tells no
+//! place. That of the log export is one: whose each part of a delivery is, what it holds says
+//! ([`crate::adapters::decode_logs`]).
 //!
 //! After an update it goes over to the new program by itself (ADR-169, ADR-183):
 //!
@@ -122,7 +124,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::{self, Agent};
+use crate::adapters::{Agent, Hooked};
 use crate::records;
 use crate::store::Store;
 use axum::Router;
@@ -272,22 +274,17 @@ impl Shared {
         why.status()
     }
 
-    /// Hands over a delivery of `from` that came at `since`, and waits for whether it is kept.
-    fn keep(&self, from: Agent, body: Bytes, since: Instant) -> bool {
+    /// Hands over a delivery that came at `since`, and waits for whether it is kept.
+    fn keep(&self, body: Bytes, since: Instant) -> bool {
         let (kept, is_kept) = mpsc::channel();
-        let delivery = Message::Delivery {
-            from,
-            body,
-            since,
-            kept,
-        };
+        let delivery = Message::Delivery { body, since, kept };
         self.keeper.send(delivery).is_ok() && is_kept.recv().unwrap_or(false)
     }
 
     /// Looks at the place a hook tells of, and hands over what is seen there. Whether the hook is
     /// answered as received: one of no place is, and one that cannot be read, which would be no
     /// better when sent again. It waits for git and reads the settings.
-    fn look(&self, from: Agent, body: &[u8]) -> bool {
+    fn look(&self, from: Hooked, body: &[u8]) -> bool {
         let noticed = match from.notice(body) {
             Ok(Some(noticed)) => noticed,
             Ok(None) => return true,
@@ -307,7 +304,7 @@ impl Shared {
         let sighting = Box::new(noticed.sighting(branch, &repos, &mut unused));
         let (kept, is_kept) = mpsc::channel();
         let place = Message::Place {
-            from,
+            from: from.agent(),
             sighting,
             unused,
             no_repos,
@@ -470,6 +467,11 @@ fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
         out,
         "received: {} calls told of, {} tool calls told of with the call that asked for them",
         tally.calls, tally.tool_calls
+    )?;
+    writeln!(
+        out,
+        "tool calls told of with the run that asked for them: {}",
+        tally.asked_by_runs
     )?;
     writeln!(out, "calls without an id, not kept: {}", tally.without_id)?;
     writeln!(
@@ -639,7 +641,7 @@ async fn receive(
     let mut router = Router::new()
         .route("/v1/logs", post(logs))
         .route("/v1/metrics", post(metrics));
-    for from in Agent::ALL {
+    for from in Agent::ALL.into_iter().filter_map(Agent::hooked) {
         let path = from.place_path();
         let of_places = move |state: State<Arc<Shared>>, guarded: Guarded, request: Request| {
             hooked(from, state, guarded, request)
@@ -753,8 +755,8 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
         Ok(body) => body,
         Err(why) => return shared.refuse(why).into_response(),
     };
-    let (from, since) = (adapters::OF_LOGS, Instant::now());
-    match tokio::task::spawn_blocking(move || shared.keep(from, body, since)).await {
+    let since = Instant::now();
+    match tokio::task::spawn_blocking(move || shared.keep(body, since)).await {
         Ok(true) => taken(),
         Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -762,7 +764,7 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
 
 /// A hook of a place of `from`. The answer is that of what is received, and tells the agent nothing.
 async fn hooked(
-    from: Agent,
+    from: Hooked,
     State(shared): State<Arc<Shared>>,
     _: Guarded,
     request: Request,
@@ -874,6 +876,7 @@ mod tests {
     use std::thread::sleep;
 
     use super::*;
+    use crate::adapters::Recorded;
 
     /// How long headers are waited for here.
     const WAIT: Duration = Duration::from_millis(500);
@@ -894,7 +897,8 @@ mod tests {
             .unwrap();
         let (to, from) = mpsc::channel();
         // Nothing is there: the records of whoever runs the test are not read.
-        let records = records::Records::below(Agent::ClaudeCode, place.with_extension("records"));
+        let records =
+            records::Records::below(Recorded::ClaudeCode, place.with_extension("records"));
         let keeper = thread::spawn(move || keeper::run(store, Ok(records), &from));
         let of_shared = place.clone();
         runtime.block_on(async {
@@ -1081,7 +1085,7 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let port = listener.local_addr().unwrap().port();
             let (to, from) = mpsc::channel();
-            let records = records::Records::below(Agent::ClaudeCode, root.join("records"));
+            let records = records::Records::below(Recorded::ClaudeCode, root.join("records"));
             let keeper = thread::spawn(move || keeper::run(store, Ok(records), &from));
             let shared = Arc::new(Shared {
                 keeper: to,

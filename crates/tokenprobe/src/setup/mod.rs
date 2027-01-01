@@ -1,13 +1,16 @@
 //! `setup`: what Claude Code is to be set to, so that it sends its events to `listen`, has the
 //! tool `label`, lets the agent use it without asking, has its agent label every message
 //! (`hook`), and tells `listen` by hooks of the type `http` where each tool call runs and where a
-//! run ends. With `--for codex`, the same for Codex, written out alone.
+//! run ends. With `--for codex`, the same for Codex, written out alone; with `--for antigravity`,
+//! what there is to set in the Antigravity CLI, which is the events, the tool `label` and its
+//! permission.
 //!
 //! ```text
 //! setup ────────────> wanted ─> written out (show); nothing is changed
 //! setup install ────> wanted + what is there ─> shown, asked ─> changed ─> is `listen` there?
 //! setup uninstall ──> what was recorded ─> shown, asked ─> taken out
 //! setup --for codex ─> the names, the commands ─> written out (show); nothing is changed
+//! setup --for antigravity ─> the endpoint, the names ─> written out (show); nothing is changed
 //! ```
 //!
 //! | module | holds |
@@ -16,7 +19,8 @@
 //! | `install` | `install` and `uninstall`, and the record of what was put in |
 //!
 //! The values to set, the settings file and the MCP server as Claude Code has it are in
-//! [`crate::adapters::claude_code::settings`]; those of Codex in [`crate::adapters::codex::settings`].
+//! [`crate::adapters::claude_code::settings`]; those of Codex in [`crate::adapters::codex::settings`];
+//! those of the Antigravity CLI in [`crate::adapters::antigravity::settings`].
 
 mod install;
 mod show;
@@ -60,13 +64,27 @@ pub fn run(
         Agent::ClaudeCode => of_claude_code(ledger, port, action),
         Agent::Codex => match action {
             None => show::of_codex(&labelling(ledger)?, port),
-            Some(Action::Install { .. } | Action::Uninstall { .. }) => Err(
-                "`setup install` and `setup uninstall` are not there for Codex yet: \
-                 `tokenprobe setup --for codex` writes what to set, and how to undo it"
-                    .into(),
-            ),
+            Some(Action::Install { .. } | Action::Uninstall { .. }) => {
+                Err(not_installed(agent, "Codex"))
+            }
+        },
+        Agent::Antigravity => match action {
+            None => show::of_antigravity(&labelling(ledger)?, &listen::endpoint(port), port),
+            Some(Action::Install { .. } | Action::Uninstall { .. }) => {
+                Err(not_installed(agent, "the Antigravity CLI"))
+            }
         },
     }
+}
+
+/// Why `install` and `uninstall` change nothing for an agent whose settings are written out alone.
+fn not_installed(agent: Agent, called: &str) -> Box<dyn Error> {
+    format!(
+        "`setup install` and `setup uninstall` are not there for {called} yet: \
+         `tokenprobe setup --for {}` writes what to set, and how to undo it",
+        agent.typed()
+    )
+    .into()
 }
 
 fn of_claude_code(ledger: &Path, port: u16, action: Option<Action>) -> Result<(), Box<dyn Error>> {

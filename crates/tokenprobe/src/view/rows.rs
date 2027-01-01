@@ -20,6 +20,7 @@ use tokenprobe_core::domain::row::{
     AskedBy, CallRow, Cost, Ground, Marks, Placed, Row, Source, ToolCallRow, Why,
 };
 use tokenprobe_core::domain::rules::{self, When};
+use tokenprobe_core::domain::told::Unsure;
 use tokenprobe_core::domain::words::{AccountAt, BranchName, LineId, ToolCallId};
 use tokenprobe_core::ports::End;
 use uuid::Uuid;
@@ -125,7 +126,7 @@ fn conventions() -> BTreeMap<&'static str, String> {
         ),
         (
             "run",
-            "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call".to_string(),
+            "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call; or `untold`, why it cannot be said which run it is of: `not_seen`, or `disputed`; then `session` is the conversation the call names, which can be that of a subagent".to_string(),
         ),
         (
             "skill",
@@ -296,9 +297,7 @@ fn call<'a>(row: &'a CallRow, handed: &Handed) -> form::CallLine<'a> {
             never_recorded: events_alone.then(|| {
                 let agent = agent_of(whole.client.as_ref());
                 let purpose = whole.purpose.as_ref();
-                agent
-                    .zip(purpose)
-                    .is_some_and(|(agent, one)| agent.never_records(one))
+                agent.is_some_and(|agent| agent.never_records(purpose))
             }),
             differences: whole.differences.iter().map(difference).collect(),
             copied_in: whole.copied_in.iter().map(|id| id.as_str()).collect(),
@@ -410,6 +409,17 @@ fn tool_call<'a>(row: &'a ToolCallRow, handed: &Handed) -> form::ToolCallLine<'a
             Some(served(prompt)),
             Some(run_asking(&asked.by, started_by.as_ref())),
         ),
+        AskedBy::Unplaced {
+            client,
+            why,
+            served: stop,
+        } => (
+            None,
+            Some(client_name(client.as_ref())),
+            None,
+            Some(served(stop)),
+            Some(untold(*why)),
+        ),
         AskedBy::Unknown => (None, None, None, None, None),
     };
     form::ToolCallLine {
@@ -498,13 +508,23 @@ fn made(commits: &[Commit]) -> Option<Vec<form::CommitOf<'_>>> {
 /// The run the call is of, with the tool call that started it.
 fn run<'a>(whole: &'a Whole, started_by: Option<&'a ToolCallId>) -> form::RunOf<'a> {
     match &whole.run {
-        Run::Main => form::RunOf::Main(MAIN),
-        Run::Agent { id, name } => form::RunOf::Agent(form::AgentRun {
+        Ok(Run::Main) => form::RunOf::Main(MAIN),
+        Ok(Run::Agent { id, name }) => form::RunOf::Agent(form::AgentRun {
             agent: id.as_str(),
             name: name.as_ref().map(|name| name.as_str()),
             started_by: started_by.map(|id| id.as_str()),
         }),
+        Err(why) => untold(*why),
     }
+}
+
+/// Why it cannot be said which run it is of.
+fn untold<'a>(why: Unsure) -> form::RunOf<'a> {
+    let untold = match why {
+        Unsure::NotSeen => "not_seen",
+        Unsure::Disputed => "disputed",
+    };
+    form::RunOf::Untold(form::UntoldRun { untold })
 }
 
 /// The run that asked for a tool call, by no call that is known: the name of a subagent is on its calls.
@@ -687,6 +707,8 @@ pub fn stopped(why: Stop) -> &'static str {
         Stop::ToolCallNotSeen => "tool_call_not_seen",
         Stop::Disputed => "disputed",
         Stop::Loops => "loops",
+        Stop::RunNotSeen => "run_not_seen",
+        Stop::RunDisputed => "run_disputed",
     }
 }
 

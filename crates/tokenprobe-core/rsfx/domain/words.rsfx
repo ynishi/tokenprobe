@@ -70,7 +70,7 @@ word! {
     Digest, checked; Reason, checked; ToolName, checked; Model, checked; AgentName, checked;
     Purpose, checked; ReportedCost, checked; Basis, checked; Writer, checked;
     Description, checked; CommitHash, hashed; ClientName, checked; ProviderName, checked;
-    TurnId, checked;
+    TurnId, checked; StrandId, checked;
     LineId, named; AccountName, named; ChartName, named; RuleName, named; GroupName, named;
 }
 
@@ -84,6 +84,21 @@ macro_rules! id {
             pub const fn number(self) -> u128 { self.0 }
         }
     )* };
+}
+
+/// The id a subagent has, where its provider names it by a session of its own. The text passed the
+/// same check as that of a session, so nothing can fail.
+impl AgentId {
+    pub fn of_session(own: &SessionId) -> AgentId
+        ensures result.as_str() == own.as_str()
+    { AgentId(own.0.clone()) }
+}
+
+/// The prompt a go of the session itself is.
+impl PromptId {
+    pub fn of_turn(turn: &TurnId) -> PromptId
+        ensures result.as_str() == turn.as_str()
+    { PromptId(turn.0.clone()) }
 }
 
 id! { AccountId; ChartId; VersionId; RulesId; LabelId; }
