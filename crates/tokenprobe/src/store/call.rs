@@ -14,8 +14,10 @@
 //! go of a subagent (`in_turn`). `statement` alone says into which of the two a call goes. A question
 //! that leads from a session, a prompt or a call to the others asks both.
 //!
-//! What is told by strands is in `strand`, `made_on` and `asked_on`, as told. A question that leads
-//! from a session asks them too: a strand ties the sessions it names.
+//! What is told by strands is in `strand`, `strand_step`, `made_on` and `asked_on`, as told. A
+//! question that leads from a session asks them too: a strand ties the sessions it names.
+//!
+//! What was looked at of a place is in `seen` and, before a model call, in `called_at`.
 //!
 //! An input that could not be read stays in `unread`. That it was read since is a row of `read_since`,
 //! and one that has it is told no more, in whatever order the two came.
@@ -139,15 +141,16 @@ impl CallRepository for CallStore {
         &self,
         session: &SessionId,
         prompt: &PromptId,
-    ) -> Result<Vec<Call>, RepositoryFailed> {
-        let calls = self.0.read_on(|db| {
+    ) -> Result<(Vec<Call>, Unasked), RepositoryFailed> {
+        let made = self.0.read_on(|db| {
             let mut read_ids = db.prepare_cached(MADE_IN)?;
             let of = (session.as_str(), prompt.as_str());
             let ids = read_ids.query_map(of, |row| row.get::<_, String>(0))?;
             let ids = ids.collect::<Result<Vec<_>, _>>()?;
-            read(db, ids.iter().map(String::as_str))
+            let calls = read(db, ids.iter().map(String::as_str))?;
+            Ok((calls, read_asked_on_go(db, session, prompt)?))
         })?;
-        Ok(calls.unwrap_or_default())
+        Ok(made.unwrap_or_default())
     }
 
     fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed> {
@@ -313,15 +316,52 @@ const PROMPTS_SINCE: &str = "SELECT prompt FROM (
          WHERE session = ?1 AND agent IS NULL AND prompt IS NOT NULL AND at_unix_nanos >= ?2
          UNION ALL
          SELECT prompt, at_unix_nanos FROM client_statement INDEXED BY client_statement_in
-         WHERE session = ?1 AND agent IS NULL AND prompt IS NOT NULL AND at_unix_nanos >= ?2)
+         WHERE session = ?1 AND agent IS NULL AND prompt IS NOT NULL AND at_unix_nanos >= ?2
+         UNION ALL
+         SELECT made_on.turn, at_unix_nanos FROM client_statement INDEXED BY client_statement_in
+         JOIN made_on ON made_on.call = client_statement.call
+         WHERE session = ?1 AND agent IS NULL AND prompt IS NULL AND at_unix_nanos >= ?2
+         AND made_on.turn IS NOT NULL)
      GROUP BY prompt ORDER BY MAX(at_unix_nanos) DESC, prompt";
 
-/// The calls the session itself made in a prompt, by the same indexes.
+/// The calls the session itself made in a prompt, and in a go of a strand that can be one, by the same
+/// indexes.
 const MADE_IN: &str = "SELECT call FROM statement INDEXED BY statement_in
      WHERE session = ?1 AND prompt = ?2 AND agent IS NULL
      UNION
      SELECT call FROM client_statement INDEXED BY client_statement_in
-     WHERE session = ?1 AND prompt = ?2 AND agent IS NULL";
+     WHERE session = ?1 AND prompt = ?2 AND agent IS NULL
+     UNION
+     SELECT client_statement.call FROM client_statement INDEXED BY client_statement_in
+     JOIN made_on ON made_on.call = client_statement.call
+     WHERE session = ?1 AND prompt IS NULL AND agent IS NULL AND made_on.turn = ?2";
+
+/// What is told of the tool calls asked for on a strand of the session, in a go of it.
+fn read_asked_on_go(db: &Connection, session: &SessionId, go: &PromptId) -> Result<Unasked, Fault> {
+    let mut all = Unasked::default();
+    let mut read = db.prepare_cached(&format!(
+        "{ASKED_ON} WHERE strand IN (SELECT strand FROM strand WHERE own = ?1) AND turn = ?2"
+    ))?;
+    let mut rows = read.query((session.as_str(), go.as_str()))?;
+    while let Some(row) = rows.next()? {
+        tell_asked_on(&mut all, row)?;
+    }
+    tell_all_did(db, &mut all)?;
+    Ok(all)
+}
+
+/// Takes in what is told of the tool calls that are told of here.
+fn tell_all_did(db: &Connection, all: &mut Unasked) -> Result<(), Fault> {
+    let ids = list(all.tool_calls().keys().map(ToolCallId::as_str))?;
+    let mut read = db.prepare_cached(&format!(
+        "{ASKED_DID} WHERE tool_call IN (SELECT value FROM json_each(?1))"
+    ))?;
+    let mut rows = read.query([&ids])?;
+    while let Some(row) = rows.next()? {
+        tell_did(all, row)?;
+    }
+    Ok(())
+}
 
 /// Where tool calls were asked for by a run, by no call that is said. [`tell_asked`] reads a row.
 const ASKED_IN: &str = "SELECT tool_call, session, client, agent, turn FROM asked_in";
@@ -331,6 +371,8 @@ const ASKED_DID: &str = "SELECT tool_call, tool, worktree, repo, sent_to, known_
 const ASKED_ON: &str = "SELECT tool_call, strand, turn, client FROM asked_on";
 /// What is told of strands. [`read_strands`] reads a row.
 const STRANDS: &str = "SELECT strand, root, own FROM strand";
+/// What is told of the steps of strands. [`strands_of`] reads a row.
+const STEPS: &str = "SELECT strand, step, turn FROM strand_step";
 
 /// The strands that are said to be of one of these sessions, or to have it alone, each with all that
 /// is told of it.
@@ -339,30 +381,22 @@ fn read_strands_in<'a>(
     sessions: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<Strand>, Fault> {
     let sessions = list(sessions)?;
-    strands_of(
-        db,
-        &format!(
-            "{STRANDS} WHERE strand IN (
-                 SELECT strand FROM strand WHERE root IN (SELECT value FROM json_each(?1))
-                 UNION
-                 SELECT strand FROM strand WHERE own IN (SELECT value FROM json_each(?1)))"
-        ),
-        [sessions],
-    )
+    let of_them = "WHERE strand IN (
+             SELECT strand FROM strand WHERE root IN (SELECT value FROM json_each(?1))
+             UNION
+             SELECT strand FROM strand WHERE own IN (SELECT value FROM json_each(?1)))";
+    strands_of(db, of_them, &[sessions])
 }
 
 /// Every strand, for one who holds little.
 pub(crate) fn read_strands(db: &Connection) -> Result<Vec<Strand>, Fault> {
-    strands_of(db, STRANDS, [])
+    strands_of(db, "", &[])
 }
 
-fn strands_of(
-    db: &Connection,
-    query: &str,
-    with: impl rusqlite::Params,
-) -> Result<Vec<Strand>, Fault> {
-    let mut read = db.prepare_cached(query)?;
-    let mut rows = read.query(with)?;
+/// The strands `wanted` picks, by what is told of them and of their steps.
+fn strands_of(db: &Connection, wanted: &str, with: &[String]) -> Result<Vec<Strand>, Fault> {
+    let mut read = db.prepare_cached(&format!("{STRANDS} {wanted}"))?;
+    let mut rows = read.query(rusqlite::params_from_iter(with))?;
     let mut strands: BTreeMap<StrandId, Strand> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let id = word(row.get::<_, String>(0)?, StrandId::kept)?;
@@ -375,6 +409,17 @@ fn strands_of(
         if let Some(own) = maybe(row.get::<_, Option<String>>(2)?, SessionId::kept)? {
             strand.is_known_as(own);
         }
+    }
+    let mut read = db.prepare_cached(&format!("{STEPS} {wanted}"))?;
+    let mut rows = read.query(rusqlite::params_from_iter(with))?;
+    while let Some(row) = rows.next()? {
+        let id = word(row.get::<_, String>(0)?, StrandId::kept)?;
+        let step = row.get::<_, i64>(1)?.cast_unsigned();
+        let turn = word(row.get::<_, String>(2)?, TurnId::kept)?;
+        let strand = strands
+            .entry(id.clone())
+            .or_insert_with(|| Strand::named(id));
+        strand.has_step(step, turn);
     }
     Ok(strands.into_values().collect())
 }
@@ -404,14 +449,7 @@ fn read_asked_in<'a>(
     while let Some(row) = rows.next()? {
         tell_asked_on(&mut all, row)?;
     }
-    let ids = list(all.tool_calls().keys().map(ToolCallId::as_str))?;
-    let mut read = db.prepare_cached(&format!(
-        "{ASKED_DID} WHERE tool_call IN (SELECT value FROM json_each(?1))"
-    ))?;
-    let mut rows = read.query([&ids])?;
-    while let Some(row) = rows.next()? {
-        tell_did(&mut all, row)?;
-    }
+    tell_all_did(db, &mut all)?;
     Ok(all)
 }
 
@@ -538,6 +576,15 @@ pub(crate) fn each_fact(
         }
         for own in one.every_own().each() {
             give(strand(one.id(), None, Some(own)))?;
+        }
+        for (step, turns) in one.every_step() {
+            for turn in turns.each() {
+                give(Fact::StrandStep {
+                    strand: one.id().to_string(),
+                    step: *step,
+                    turn: turn.to_string(),
+                })?;
+            }
         }
     }
     for (tool_call, of) in unasked.tool_calls() {
@@ -897,17 +944,30 @@ const ENDED: &str = "ended";
 
 /// What was looked at, as a fact.
 pub(crate) fn sighting_fact(one: &Sighting) -> Fact {
+    let (head, branch) = columns_of(&one.stand.branch);
+    let (tree, worktree) = columns_of(&one.stand.worktree);
     let (look, tool_call, within) = match &one.look {
         Look::Asked { tool_call, within } => (ASKED, Some(tool_call), within.as_ref()),
         Look::Ended(within) => (ENDED, None, Some(within)),
+        // The run is not kept: the strands say it when the rows are made.
+        Look::Called { own, step, .. } => {
+            return Fact::CalledAt {
+                session: one.session.to_string(),
+                own: own.to_string(),
+                step: *step,
+                head,
+                branch,
+                tree,
+                worktree,
+                repo: maybe_text(one.stand.repo.as_ref()),
+            };
+        }
     };
     let (agent, prompt) = match within {
         Some(Placed::InAgent(id)) => (Some(id), None),
         Some(Placed::InPrompt(id)) => (None, Some(id)),
         None => (None, None),
     };
-    let (head, branch) = columns_of(&one.stand.branch);
-    let (tree, worktree) = columns_of(&one.stand.worktree);
     Fact::Seen {
         session: one.session.to_string(),
         tool_call: maybe_text(tool_call),
@@ -949,7 +1009,33 @@ pub(crate) fn read_seen<'a>(
     while let Some(row) = rows.next()? {
         all.insert(sighting(row)?);
     }
+    let mut read = db.prepare_cached(
+        "SELECT session, own, step, head, branch, tree, worktree, repo
+         FROM called_at WHERE session IN (SELECT value FROM json_each(?1))",
+    )?;
+    let mut rows = read.query([&sessions])?;
+    while let Some(row) = rows.next()? {
+        all.insert(called(row)?);
+    }
     Ok(all)
+}
+
+/// One row of `called_at`.
+fn called(row: &Row) -> Result<Sighting, Fault> {
+    let look = Look::Called {
+        own: word(row.get::<_, String>(1)?, SessionId::kept)?,
+        step: row.get::<_, i64>(2)?.cast_unsigned(),
+        within: None,
+    };
+    Ok(Sighting {
+        session: word(row.get::<_, String>(0)?, SessionId::kept)?,
+        look,
+        stand: Stand {
+            branch: said(row, 3, BranchName::kept)?,
+            worktree: said(row, 5, WorktreeName::kept)?,
+            repo: maybe(row.get::<_, Option<String>>(7)?, RepoName::kept)?,
+        },
+    })
 }
 
 /// One row of `seen`. Columns that do not go together are a value that is none of its kind.

@@ -46,8 +46,8 @@
 //! which tell the agents apart and so have to be told of the new one. An agent whose sessions
 //! `import` and `listen` read is one of [`Recorded`], which says where its records are ([`Kept`])
 //! and what a line means ([`Reading`]), and one that has hooks is one of [`Hooked`], which says what
-//! is heard of them ([`Hooked::heard`]), how it is answered ([`Hooked::written`]) and what they say
-//! of a place ([`Hooked::notice`]). The build does not stop at what names a module by itself: the
+//! is heard of them ([`Hooked::heard`]), how it is answered ([`Hooked::written`]) and what `listen`
+//! takes of them ([`Hooked::notice`]). The build does not stop at what names a module by itself: the
 //! setup, `labelling`, and what takes the text of a time or the names of the repositories. These
 //! have to be looked for; the test of the borders lists them.
 
@@ -60,11 +60,14 @@ use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{Client, Site};
 use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::label::Placed;
+use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{
     AgentId, ClientName, Moment, Purpose, SessionId, WorktreeName,
 };
 
-use self::antigravity::{event as antigravity_event, provider as antigravity_provider};
+use self::antigravity::{
+    event as antigravity_event, hook as antigravity_hook, provider as antigravity_provider,
+};
 use self::claude_code::{event, hook, provider, record, settings, stand, time};
 use self::codex::{files, hook as codex_hook, provider as codex_provider, record as codex_record};
 use crate::labelling;
@@ -139,6 +142,8 @@ pub enum Hooked {
     ClaudeCode,
     /// Codex.
     Codex,
+    /// The Antigravity CLI.
+    Antigravity,
 }
 
 /// What one delivery of the log export, received at `at`, holds: each part with the agent that sent
@@ -263,7 +268,7 @@ impl Agent {
         match self {
             Agent::ClaudeCode => Some(Hooked::ClaudeCode),
             Agent::Codex => Some(Hooked::Codex),
-            Agent::Antigravity => None,
+            Agent::Antigravity => Some(Hooked::Antigravity),
         }
     }
 
@@ -350,26 +355,43 @@ impl Hooked {
         match self {
             Hooked::ClaudeCode => Agent::ClaudeCode,
             Hooked::Codex => Agent::Codex,
+            Hooked::Antigravity => Agent::Antigravity,
         }
     }
 
-    /// The path its hooks of a place are sent to.
+    /// The path what its hooks say is sent to.
     pub fn place_path(self) -> &'static str {
         match self {
             Hooked::ClaudeCode => stand::PATH,
             Hooked::Codex => codex_hook::PATH,
+            Hooked::Antigravity => antigravity_hook::PATH,
         }
     }
 
-    /// Reads what came to that path: none in it for a hook that tells of no place. Refused for one
-    /// that cannot be read, which `listen` counts.
-    pub fn notice(self, body: &[u8]) -> Result<Option<Noticed>, NotAnInput> {
+    /// Reads what came to that path: none in it for a hook that tells `listen` nothing. Refused for
+    /// one that cannot be read, which `listen` counts.
+    pub fn notice(self, body: &[u8]) -> Result<Option<FromHook>, NotAnInput> {
         match self {
-            Hooked::ClaudeCode => stand::read(body),
+            Hooked::ClaudeCode => stand::read(body).map(|noticed| noticed.map(FromHook::Place)),
             // The command `hook` sends what tells of a place, or that it could not read one.
             Hooked::Codex => {
                 let seen = codex_hook::Sent::read(body).map_err(|_| NotAnInput)?;
-                Noticed::at(seen.session, seen.look, seen.directory).map(Some)
+                let noticed = Noticed::at(seen.session, seen.look, seen.directory)?;
+                Ok(Some(FromHook::Place(noticed)))
+            }
+            // The same, and what a tool call ties.
+            Hooked::Antigravity => {
+                match antigravity_hook::Sent::read(body).map_err(|_| NotAnInput)? {
+                    antigravity_hook::Seen::Place {
+                        session,
+                        look,
+                        directory,
+                    } => {
+                        let noticed = Noticed::at(session, look, directory)?;
+                        Ok(Some(FromHook::Place(noticed)))
+                    }
+                    antigravity_hook::Seen::Tie(subagent) => Ok(Some(FromHook::Tie(subagent))),
+                }
             }
         }
     }
@@ -379,8 +401,9 @@ impl Hooked {
         match self {
             Hooked::ClaudeCode => {
                 let label = settings::wanted::label_tool(labelling::SERVER, labelling::LABEL);
-                Input::read(input, &label).map(Heard::Event)
+                Input::read(input, &label).map(Heard::event)
             }
+            Hooked::Antigravity => heard_of_antigravity(input),
             Hooked::Codex => {
                 let heard = codex_hook::heard(input).map_err(|_| NotAnInput)?;
                 // A value of texts alone is always written.
@@ -391,16 +414,16 @@ impl Hooked {
                         (Happened::SubagentStart { agent }, None)
                     }
                     codex_hook::Happened::Place(place) => {
-                        return body(codex_hook::Sent::Place(place)).map(Heard::Place);
+                        let body = body(codex_hook::Sent::Place(place))?;
+                        return Ok(Heard::sent(body, None));
                     }
                     codex_hook::Happened::Unread(member) => {
                         let body = body(codex_hook::Sent::Unread(member))?;
-                        let lacks = member.name();
-                        return Ok(Heard::UnreadPlace { lacks, body });
+                        return Ok(Heard::sent(body, Some(member.name())));
                     }
                     codex_hook::Happened::Other => (Happened::Other, None),
                 };
-                Ok(Heard::Event(Input {
+                Ok(Heard::event(Input {
                     session: heard.session,
                     prompt,
                     happened,
@@ -426,6 +449,15 @@ impl Hooked {
                 let told = told.map(|(on, text)| codex_hook::told_to_agent(on, text));
                 told.map(serde_json::to_value).transpose()
             }
+            Hooked::Antigravity => {
+                let told = match &answer.agent {
+                    // One hook tells both: before the first model call of a go.
+                    Some(ToAgent::Tell(On::Prompt | On::SubagentStart, text)) => Some(text),
+                    Some(ToAgent::Tell(On::ToolDone, _) | ToAgent::Hold(_)) | None => None,
+                };
+                let told = told.map(|text| antigravity_hook::told_to_agent(text));
+                told.map(serde_json::to_value).transpose()
+            }
         }
     }
 
@@ -434,17 +466,53 @@ impl Hooked {
         match self {
             Hooked::ClaudeCode => text.chars().count() <= hook::LIMIT,
             Hooked::Codex => text.len() <= codex_hook::LIMIT,
+            Hooked::Antigravity => text.len() <= antigravity_hook::LIMIT,
         }
     }
 
-    /// Whether what it sends while `listen` does not run is lost, so that the user is told. What
-    /// `listen` reads of the records it reads at its next start.
-    pub fn loses_what_is_not_received(self) -> bool {
+    /// Whether the user is told when nothing receives what it sends. What `listen` reads of the
+    /// records it reads at its next start. What the Antigravity CLI sends is lost as well, but no
+    /// way to show the user that alone was checked, and an answer it does not know is dropped whole.
+    pub fn tells_user_what_is_lost(self) -> bool {
         match self {
             Hooked::ClaudeCode => true,
-            Hooked::Codex => false,
+            Hooked::Codex | Hooked::Antigravity => false,
         }
     }
+}
+
+/// What a hook of the Antigravity CLI says. Before the first model call of a go the agent is asked
+/// for a label, beside what `listen` is sent.
+fn heard_of_antigravity(input: &str) -> Result<Heard, NotAnInput> {
+    use antigravity_hook::{Happened as Of, RunOf, Sent};
+    // A value of texts and numbers alone is always written.
+    let body = |sent: Sent| sent.written().map_err(|_| NotAnInput);
+    Ok(
+        match antigravity_hook::heard(input).map_err(|_| NotAnInput)? {
+            Of::Call { place, opens, run } => {
+                let event = opens.then(|| {
+                    let (session, happened) = match run {
+                        RunOf::Itself(session) => (session, Happened::Prompt),
+                        RunOf::Subagent(key) => {
+                            (key.session, Happened::SubagentGo { agent: key.agent })
+                        }
+                    };
+                    // The go is not named, so the label of this one is given with the tool alone.
+                    Input {
+                        session: Some(session),
+                        prompt: None,
+                        happened,
+                        unused: Vec::new(),
+                    }
+                });
+                let sent = Heard::sent(body(Sent::Place(place))?, None);
+                Heard { event, ..sent }
+            }
+            Of::Tie(tie) => Heard::sent(body(Sent::Tie(tie))?, None),
+            Of::Unread(member) => Heard::sent(body(Sent::Unread(member))?, Some(member.name())),
+            Of::Other => Heard::default(),
+        },
+    )
 }
 
 /// The purposes of the calls any of them makes around the work.
@@ -467,20 +535,46 @@ pub fn names_no_type(word: &str) -> bool {
     })
 }
 
-/// What a hook that runs a command says.
-pub enum Heard {
-    /// An event to answer.
-    Event(Input),
-    /// What `listen` is sent of a place, at [`Hooked::place_path`]. The agent is answered nothing.
-    Place(Vec<u8>),
-    /// A hook of a place that lacks what tells one. The agent is answered nothing.
-    UnreadPlace {
-        /// The name of the member that is missing or cannot be used: a word of the code of the
-        /// adapter, and nothing of the input.
-        lacks: &'static str,
-        /// What `listen` is sent of it, at [`Hooked::place_path`], for it to count it.
-        body: Vec<u8>,
-    },
+/// What a hook that runs a command says: what `listen` is sent, and what is answered.
+#[derive(Default)]
+pub struct Heard {
+    /// An event to answer; none when the agent is answered nothing.
+    pub event: Option<Input>,
+    /// What `listen` is sent first.
+    pub sent: Option<ToListen>,
+}
+
+/// What `listen` is sent of a hook, at [`Hooked::place_path`].
+pub struct ToListen {
+    /// The body.
+    pub body: Vec<u8>,
+    /// The member a hook lacks, of one that could not be read: a word of the code of the adapter,
+    /// and nothing of the input. `listen` is sent it to count it.
+    pub lacks: Option<&'static str>,
+}
+
+impl Heard {
+    fn event(input: Input) -> Heard {
+        Heard {
+            event: Some(input),
+            sent: None,
+        }
+    }
+
+    fn sent(body: Vec<u8>, lacks: Option<&'static str>) -> Heard {
+        Heard {
+            event: None,
+            sent: Some(ToListen { body, lacks }),
+        }
+    }
+}
+
+/// What `listen` takes of a hook.
+pub enum FromHook {
+    /// A place, to ask the branch of.
+    Place(Noticed),
+    /// What a tool call ties of a subagent.
+    Tie(Box<Subagent>),
 }
 
 /// What a request to the MCP server says of its tool call.

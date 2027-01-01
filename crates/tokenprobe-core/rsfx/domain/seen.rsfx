@@ -9,14 +9,18 @@
 //!                                      what is not said of the same place
 //! it has none, all of its run seen ──> OfRun: one of these, and the directory of the record says
 //!                                      which
+//! it has none, seen before as many
+//! model calls as its run has calls ──> AtCalls: one of these, and only what all of them say is said
 //! else ──────────────────────────────> Unseen: the records alone
 //! ```
 //!
 //! What always holds:
 //!
-//! - Neither a time nor an order is read.
+//! - Neither a time nor an order is read. A number of a step tells two model calls apart.
 //! - What was seen counts before what a record says.
 //! - One place decides whether a field is one (`Stood`), and the row and the estimate both ask it.
+//! - A name of a branch or a worktree is one of its repository: where the repository differs between
+//!   the places of a run, none is said.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,9 +37,16 @@ pub enum Say<T> { Is(T), Isnt, Unsaid }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Stand { pub branch: Say<BranchName>, pub worktree: Say<WorktreeName>, pub repo: Option<RepoName> }
 
-/// What was looked at: a tool call before it ran, or a run at its end.
+/// What was looked at: a tool call before it ran, a run at its end, or a run before a model was
+/// called in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Look { Asked { tool_call: ToolCallId, within: Option<Placed> }, Ended(Placed) }
+pub enum Look {
+    Asked { tool_call: ToolCallId, within: Option<Placed> },
+    Ended(Placed),
+    /// Before a model was called, in the run known by `own`, with the number of the step to come.
+    /// `within` is worked out with the strands, and never kept.
+    Called { own: SessionId, step: u64, within: Option<Placed> },
+}
 
 /// One look at a place while the work went on. A union of these is held, and none is refused.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,8 +63,16 @@ pub enum Sight {
     OfCall { stands: BTreeSet<Stand>, all: bool },
     /// In its run, all of which was seen. One of these is where it was made.
     OfRun(BTreeSet<Stand>),
+    /// Before the model calls of its run, as many as are told. One of these is where it was made,
+    /// and which one is not said.
+    AtCalls(BTreeSet<Stand>),
     Unseen,
 }
+
+/// What is told of the run of a call: the tool calls it is told to have asked for, and how many calls
+/// are told of it.
+#[derive(Clone, Copy, Debug)]
+pub struct OfItsRun<'a> { pub asked: &'a BTreeSet<ToolCallId>, pub calls: usize }
 
 /// The sightings of a scope, found by the tool call and by the run.
 #[derive(Clone, Debug, Default)]
@@ -61,6 +80,8 @@ pub struct Sightings {
     asked: BTreeMap<ToolCallId, BTreeSet<Stand>>,
     within: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
     ended: BTreeMap<RunKey, BTreeSet<Stand>>,
+    /// Of each run, what was seen before each model call of it, by the number of its step.
+    called: BTreeMap<RunKey, BTreeMap<u64, BTreeSet<Stand>>>,
 }
 
 /// Where a call was made, by all that counts. The row and the estimate read this and nothing else.
@@ -86,16 +107,23 @@ impl Sightings {
                 Look::Ended(within) => {
                     of.ended.entry(RunKey { session, within }).or_default().insert(stand);
                 }
+                // One of which the run cannot be said counts for none, so that run is not all seen.
+                Look::Called { step, within, .. } => {
+                    if let Some(within) = within {
+                        let run = RunKey { session, within };
+                        of.called.entry(run).or_default().entry(step).or_default().insert(stand);
+                    }
+                }
             }
         }
         of
     }
 
-    /// What says where the call was made. `asked` are the tool calls its run is told to have asked
-    /// for.
-    pub fn sight(&self, call: &Call, run: Option<&RunKey>, asked: &BTreeSet<ToolCallId>) -> Sight
+    /// What says where the call was made.
+    pub fn sight(&self, call: &Call, run: Option<&RunKey>, told: OfItsRun<'_>) -> Sight
         ensures !matches!(result, Sight::OfCall { .. }) || call.tool_calls().keys().any(|id| self.asked.contains_key(id))
         ensures !matches!(result, Sight::OfRun(_)) || call.tool_calls().is_empty() && run.is_some_and(|run| self.ended.contains_key(run))
+        ensures !matches!(result, Sight::AtCalls(_)) || call.tool_calls().is_empty() && run.and_then(|run| self.called.get(run)).is_some_and(|seen| seen.len() >= told.calls)
     {
         let own = call.tool_calls();
         if !own.is_empty() {
@@ -107,9 +135,17 @@ impl Sightings {
         // A response with no tool call was looked at by no hook of its own: it was made at one of the
         // places of its run, which says nothing unless each of them was seen.
         let Some(run) = run else { return Sight::Unseen };
+        // A client that has a hook before each model call sees all of a run when as many of them were
+        // seen as calls are told.
+        if let Some(called) = self.called.get(run) {
+            if called.len() < told.calls {
+                return Sight::Unseen;
+            }
+            return Sight::AtCalls(called.values().flatten().cloned().collect());
+        }
         let Some(ended) = self.ended.get(run) else { return Sight::Unseen };
         let looked = self.within.get(run).into_iter().flatten();
-        let of_run: BTreeSet<&ToolCallId> = asked.iter().chain(looked).collect();
+        let of_run: BTreeSet<&ToolCallId> = told.asked.iter().chain(looked).collect();
         let mut stands = ended.clone();
         for id in of_run {
             let Some(seen) = self.asked.get(id) else { return Sight::Unseen };
@@ -122,13 +158,15 @@ impl Sightings {
 impl Stood {
     /// What was seen, then what the records say.
     pub fn of(sight: Sight, said: &BTreeSet<Site>) -> Stood
-        ensures old(match &sight { Sight::OfCall { stands, .. } => Some(stands.clone()), Sight::OfRun(_) | Sight::Unseen => None }).is_none_or(|seen| seen.iter().all(|of| result.stands.iter().any(|one| keeps(one, of))) && result.stands.iter().all(|one| seen.iter().any(|of| keeps(one, of))))
+        ensures old(match &sight { Sight::OfCall { stands, .. } => Some(stands.clone()), Sight::OfRun(_) | Sight::AtCalls(_) | Sight::Unseen => None }).is_none_or(|seen| seen.iter().all(|of| result.stands.iter().any(|one| keeps(one, of))) && result.stands.iter().all(|one| seen.iter().any(|of| keeps(one, of))))
         ensures !old(matches!(&sight, Sight::OfRun(_))) || said.is_empty() || result.stands.iter().all(|one| said.iter().any(|site| agrees(site, one)))
+        ensures !old(matches!(&sight, Sight::AtCalls(_))) || result.stands.len() <= 1
     {
         let stands = match sight {
             Sight::Unseen => said.iter().map(said_by).collect(),
             Sight::OfCall { stands, all } => at_its_tool_calls(stands, all, said),
             Sight::OfRun(stands) => in_its_run(stands, said),
+            Sight::AtCalls(stands) => in_common(stands).into_iter().collect(),
         };
         Stood { stands }
     }
@@ -175,6 +213,22 @@ impl Stood {
             matches!(one.branch, Say::Is(_)) || matches!(one.worktree, Say::Is(_)) || one.repo.is_some()
         })
     }
+}
+
+/// What all of these places have in common, as one: of each field what each of them says, that it is
+/// not said being one thing it can say. Where the repository differs, no name is one of it.
+fn in_common(seen: BTreeSet<Stand>) -> Option<Stand>
+    ensures result.as_ref().is_none_or(|one| seen.iter().all(|of| (one.branch == Say::Unsaid || one.branch == of.branch) && (one.worktree == Say::Unsaid || one.worktree == of.worktree) && (one.repo.is_none() || one.repo == of.repo)))
+{
+    let first = seen.iter().next()?;
+    let same_repo = seen.iter().all(|of| of.repo == first.repo);
+    let same_branch = same_repo && seen.iter().all(|of| of.branch == first.branch);
+    let same_worktree = same_repo && seen.iter().all(|of| of.worktree == first.worktree);
+    Some(Stand {
+        branch: if same_branch { first.branch.clone() } else { Say::Unsaid },
+        worktree: if same_worktree { first.worktree.clone() } else { Say::Unsaid },
+        repo: if same_repo { first.repo.clone() } else { None },
+    })
 }
 
 /// The name that is said, if one is.

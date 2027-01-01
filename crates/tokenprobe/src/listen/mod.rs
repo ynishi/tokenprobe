@@ -13,18 +13,22 @@
 //! what is kept, in the event log ─> taker ─> the calls, the subagents
 //! the session of what is kept ─> follower ─> records: what was added to them ─> the same
 //! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
-//! POST /v1/hooks/claude-code ─┬─> guard ─> body, as of the logs ─> what it says of a place
-//! POST /v1/hooks/codex ───────┘
-//!      ├─ a hook of no place, or one that cannot be read ─> counted if it cannot ─> received
-//!      └─ the branch of its directory (git), the repositories (the settings) ─> keeper, as above
+//! POST /v1/hooks/claude-code ─┬─> guard ─> body, as of the logs ─> what it says
+//! POST /v1/hooks/codex ───────┤
+//! POST /v1/hooks/antigravity ─┘
+//!      ├─ a hook that says nothing, or one that cannot be read ─> counted if it cannot ─> received
+//!      ├─ of a place: the branch of its directory (git), the repositories (the settings)
+//!      │        ─> keeper, as above
+//!      └─ what a tool call ties of a subagent ─> keeper, as above
 //! GET /v1/who ─> where it comes from alone is guarded ─> which program, and for which store
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
 //!
-//! Which agent's a request is, its path says: there is a path for the hooks of a place of each
+//! Which agent's a request is, its path says: there is a path for the hooks of each
 //! ([`Hooked::place_path`]). Claude Code sends the input of its hook there; of Codex the command
-//! `hook` sends the ids and the directory of it, or the name of the member it lacks where it tells no
-//! place. That of the log export is one: whose each part of a delivery is, what it holds says
+//! `hook` sends the ids and the directory of it, and of the Antigravity CLI those and the number of a
+//! step, or the ids that a tool call ties; or the name of the member a hook lacks. That of the log
+//! export is one: whose each part of a delivery is, what it holds says
 //! ([`crate::adapters::decode_logs`]).
 //!
 //! After an update it goes over to the new program by itself (ADR-169, ADR-183):
@@ -124,7 +128,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::{Agent, Hooked};
+use crate::adapters::{Agent, FromHook, Hooked};
 use crate::records;
 use crate::store::Store;
 use axum::Router;
@@ -136,6 +140,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use tokenprobe_core::app::stopped::Stopped;
+use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::ports::{CallRepository, SubagentRepository};
 use tokio::net::TcpListener;
 
@@ -281,12 +286,14 @@ impl Shared {
         self.keeper.send(delivery).is_ok() && is_kept.recv().unwrap_or(false)
     }
 
-    /// Looks at the place a hook tells of, and hands over what is seen there. Whether the hook is
-    /// answered as received: one of no place is, and one that cannot be read, which would be no
-    /// better when sent again. It waits for git and reads the settings.
-    fn look(&self, from: Hooked, body: &[u8]) -> bool {
+    /// Takes what a hook says. Of a place it looks there and hands over what is seen, and what a tool
+    /// call ties is handed over as it is. Whether the hook is answered as received: one that says
+    /// nothing is, and one that cannot be read, which would be no better when sent again. A place
+    /// waits for git and reads the settings.
+    fn hook(&self, from: Hooked, body: &[u8]) -> bool {
         let noticed = match from.notice(body) {
-            Ok(Some(noticed)) => noticed,
+            Ok(Some(FromHook::Place(noticed))) => noticed,
+            Ok(Some(FromHook::Tie(subagent))) => return self.tie(from, subagent),
             Ok(None) => return true,
             Err(_) => {
                 // Without a keeper the stop says that it is gone.
@@ -312,6 +319,18 @@ impl Shared {
             kept,
         };
         self.keeper.send(place).is_ok() && is_kept.recv().unwrap_or(false)
+    }
+
+    /// Hands over what a tool call ties of a subagent, and waits for whether it is kept.
+    fn tie(&self, from: Hooked, subagent: Box<Subagent>) -> bool {
+        let (kept, is_kept) = mpsc::channel();
+        let tie = Message::Tie {
+            from: from.agent(),
+            subagent,
+            since: Instant::now(),
+            kept,
+        };
+        self.keeper.send(tie).is_ok() && is_kept.recv().unwrap_or(false)
     }
 }
 
@@ -483,10 +502,7 @@ fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "deliveries that were not kept: {}", tally.failed)?;
     for (what, count) in [
         ("places seen", tally.places),
-        (
-            "hooks of a place that could not be read",
-            tally.unread_hooks,
-        ),
+        ("hooks that could not be read", tally.unread_hooks),
         (
             "places whose branch git could not be asked",
             tally.branches_unsaid,
@@ -497,6 +513,14 @@ fn summary(counts: &Counts, out: &mut impl Write) -> io::Result<()> {
         ),
     ] {
         writeln!(out, "{what}: {count}")?;
+    }
+    // Of the agents one alone has hooks that tell this.
+    if tally.ties > 0 {
+        writeln!(
+            out,
+            "tool calls that started a subagent or sent one a message, as hooks told: {}",
+            tally.ties
+        )?;
     }
     let unused = tally.unused;
     for (what, count) in [
@@ -762,7 +786,7 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
     }
 }
 
-/// A hook of a place of `from`. The answer is that of what is received, and tells the agent nothing.
+/// A hook of `from`. The answer is that of what is received, and tells the agent nothing.
 async fn hooked(
     from: Hooked,
     State(shared): State<Arc<Shared>>,
@@ -773,7 +797,7 @@ async fn hooked(
         Ok(body) => body,
         Err(why) => return shared.refuse(why).into_response(),
     };
-    match tokio::task::spawn_blocking(move || shared.look(from, &body)).await {
+    match tokio::task::spawn_blocking(move || shared.hook(from, &body)).await {
         Ok(true) => taken(),
         Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }

@@ -499,7 +499,7 @@ fn the_prompts_of_a_session_are_told_from_a_moment_on_the_last_first() {
     assert_eq!(since(3), [prompt("long")]);
     assert!(since(4).is_empty());
     let made_in = |of: &str| {
-        let made = store.calls().made_in(&session("s"), &prompt(of)).unwrap();
+        let (made, _) = store.calls().made_in(&session("s"), &prompt(of)).unwrap();
         let ids = made.iter().map(|made| made.id().as_str().to_string());
         ids.collect::<BTreeSet<_>>()
     };
@@ -1029,14 +1029,15 @@ fn a_file_of_the_calls_from_before_the_marks_gets_them() {
         "DROP TABLE followed; DROP TABLE followed_since;
          DROP TABLE client_statement; DROP TABLE in_turn; DROP TABLE asked_in;
          DROP TABLE asked_did; DROP TABLE followed_file; DROP TABLE strand;
-         DROP TABLE made_on; DROP TABLE asked_on;",
+         DROP TABLE made_on; DROP TABLE asked_on; DROP TABLE strand_step;
+         DROP TABLE called_at;",
     )
     .unwrap();
     let form: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    // The step that made the marks, and the two after it.
-    db.pragma_update(None, "user_version", form - 3).unwrap();
+    // The step that made the marks, and the three after it.
+    db.pragma_update(None, "user_version", form - 4).unwrap();
     drop(db);
     assert!(store.followed().all().unwrap().is_empty());
     take_with(&store, mark(None, 5), Vec::new()).unwrap();

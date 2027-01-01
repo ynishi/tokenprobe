@@ -126,7 +126,8 @@ pub fn of_antigravity(
     writeln!(
         out,
         "
-# Leave this running, to receive them. What is sent while it does not run is lost:
+# Leave this running, to receive them and what the hooks send. What is sent while it does not run is
+# lost, and nothing shows you that:
 {line} listen --port {port}
 
 # Give the agent the tool it labels its work with:
@@ -137,15 +138,39 @@ pub fn of_antigravity(
 {}
 
 # The events it sends hold the mail address and the account id of the user. `listen` does not read
-# them and keeps neither.
-#
-# The rows have no branch, worktree or repository for it yet, and its agent is not told to label
-# its work: it has the tool alone.
-#
-# To undo it: remove the variables and the line of `permissions.allow`, and run
-{}",
+# them and keeps neither.",
         typed(&of_the_client::add(SERVER, &labelling.server())),
         of_the_client::permission(SERVER, LABEL),
+    )?;
+    if cfg!(windows) {
+        writeln!(out, "\n# hooks are not offered on Windows yet")?;
+    } else {
+        let command = of_the_client::hook_command(line, Agent::Antigravity.typed(), port);
+        let hooks = of_the_client::hooks(&command);
+        writeln!(
+            out,
+            "
+# Hooks have the agent label every message, and tell `listen` where each response is made and what
+# started a subagent. Add the member `{}` of this to its `hooks.json` (in `.gemini/config` in your
+# home directory), beside what that holds; do not put this in the place of a file that is there.
+{}",
+            of_the_client::HOOKS_NAME,
+            serde_json::to_string_pretty(&hooks)?
+        )?;
+    }
+    // Where no hooks are offered there is no member of them to take out.
+    let hooks_out = if cfg!(windows) {
+        String::new()
+    } else {
+        let name = of_the_client::HOOKS_NAME;
+        format!("take the member `{name}` out of `hooks.json`, ")
+    };
+    writeln!(
+        out,
+        "
+# To undo it: {hooks_out}remove the variables and the line of
+# `permissions.allow`, and run
+{}",
         typed(&of_the_client::remove(SERVER))
     )?;
     Ok(())

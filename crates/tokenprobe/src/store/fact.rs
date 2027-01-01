@@ -300,6 +300,35 @@ facts! {
         agent: String,
         prompt: String,
     }
+    /// The go a step of a strand is of.
+    StrandStep = "strand_step" of Call {
+        strand: String,
+        step: u64,
+        turn: String,
+    }
+    /// Where a run stood before a model was called in it. It is of no one call.
+    CalledAt = "called_at" of Call {
+        session: String,
+        own: String,
+        step: u64,
+        head: Option<String>,
+        branch: Option<String>,
+        tree: Option<String>,
+        worktree: Option<String>,
+        repo: Option<String>,
+    }
+    /// The tool call that seems to have started a subagent.
+    SeemsStartedBy = "seems_started_by" of Subagent {
+        session: String,
+        agent: String,
+        tool_call: String,
+    }
+    /// A tool call that sent a subagent a message.
+    SentTo = "sent_to" of Subagent {
+        session: String,
+        agent: String,
+        tool_call: String,
+    }
 }
 
 impl Fact {
@@ -641,6 +670,56 @@ pub(crate) mod samples {
                     agent: text("a"),
                     turn: text("a1"),
                     in_turn: text("p"),
+                },
+                None,
+            ),
+            (
+                Fact::StrandStep {
+                    strand: text("k"),
+                    step: 4,
+                    turn: text("e"),
+                },
+                None,
+            ),
+            (
+                Fact::CalledAt {
+                    session: text("s"),
+                    own: text("o"),
+                    step: 4,
+                    head: None,
+                    branch: some("main"),
+                    tree: None,
+                    worktree: some("tree"),
+                    repo: some("repo"),
+                },
+                None,
+            ),
+            (
+                Fact::CalledAt {
+                    session: text("s"),
+                    own: text("o"),
+                    step: 5,
+                    head: some("none"),
+                    branch: None,
+                    tree: some("none"),
+                    worktree: None,
+                    repo: None,
+                },
+                None,
+            ),
+            (
+                Fact::SeemsStartedBy {
+                    session: text("s"),
+                    agent: text("a"),
+                    tool_call: text("t"),
+                },
+                None,
+            ),
+            (
+                Fact::SentTo {
+                    session: text("s"),
+                    agent: text("a"),
+                    tool_call: text("t"),
                 },
                 None,
             ),

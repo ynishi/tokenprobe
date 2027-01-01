@@ -126,7 +126,7 @@ fn conventions() -> BTreeMap<&'static str, String> {
         ),
         (
             "run",
-            "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call; or `untold`, why it cannot be said which run it is of: `not_seen`, or `disputed`; then `session` is the conversation the call names, which can be that of a subagent".to_string(),
+            "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others; where no record does and a form no one promises does, `started_by_strength` stands beside it and says that it is an estimate. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call; or `untold`, why it cannot be said which run it is of: `not_seen`, or `disputed`; then `session` is the conversation the call names, which can be that of a subagent".to_string(),
         ),
         (
             "skill",
@@ -156,10 +156,13 @@ fn conventions() -> BTreeMap<&'static str, String> {
         (
             "serves",
             format!(
-                "the prompt the call was made for, and `way`, what led to it: `{}`, the ids the records and the events give; or `{}`, the prompt a subagent was started in, which stands while no record of its calls is read and is always an `{}`",
+                "the prompt the call was made for, and `way`, what led to it: `{}`, the ids the records and the events give; `{}`, the prompt a subagent was started in, which stands while no record of its calls is read and is always an `{}`; or `{}`, the one prompt that every instruction the call can answer leads to, read out of a form no one promises and always an `{}`, where `through` is the subagent of the call and those that started it. `stopped` says why no prompt is told: `{}`, among others, when they lead to more than one and none is chosen",
                 way_word(Way::Records),
                 way_word(Way::Start),
                 Strength::Estimate.word(),
+                way_word(Way::Form),
+                Strength::Estimate.word(),
+                stopped(Stop::SeveralPrompts),
             ),
         ),
         (
@@ -506,15 +509,24 @@ fn made(commits: &[Commit]) -> Option<Vec<form::CommitOf<'_>>> {
 }
 
 /// The run the call is of, with the tool call that started it.
-fn run<'a>(whole: &'a Whole, started_by: Option<&'a ToolCallId>) -> form::RunOf<'a> {
+fn run<'a>(whole: &'a Whole, started_by: Option<&'a (ToolCallId, Strength)>) -> form::RunOf<'a> {
     match &whole.run {
         Ok(Run::Main) => form::RunOf::Main(MAIN),
         Ok(Run::Agent { id, name }) => form::RunOf::Agent(form::AgentRun {
             agent: id.as_str(),
             name: name.as_ref().map(|name| name.as_str()),
-            started_by: started_by.map(|id| id.as_str()),
+            started_by: started_by.map(|(id, _)| id.as_str()),
+            started_by_strength: seeming(started_by),
         }),
         Err(why) => untold(*why),
+    }
+}
+
+/// The word of how sure it is what started a subagent, where that only seems so.
+fn seeming(started_by: Option<&(ToolCallId, Strength)>) -> Option<&'static str> {
+    match started_by {
+        Some((_, strength @ Strength::Estimate)) => Some(strength.word()),
+        Some((_, Strength::Record)) | None => None,
     }
 }
 
@@ -528,13 +540,17 @@ fn untold<'a>(why: Unsure) -> form::RunOf<'a> {
 }
 
 /// The run that asked for a tool call, by no call that is known: the name of a subagent is on its calls.
-fn run_asking<'a>(by: &'a Asker, started_by: Option<&'a ToolCallId>) -> form::RunOf<'a> {
+fn run_asking<'a>(
+    by: &'a Asker,
+    started_by: Option<&'a (ToolCallId, Strength)>,
+) -> form::RunOf<'a> {
     match by {
         Asker::Main(_) => form::RunOf::Main(MAIN),
         Asker::Agent { id, .. } => form::RunOf::Agent(form::AgentRun {
             agent: id.as_str(),
             name: None,
-            started_by: started_by.map(|id| id.as_str()),
+            started_by: started_by.map(|(id, _)| id.as_str()),
+            started_by_strength: seeming(started_by),
         }),
     }
 }
@@ -633,6 +649,7 @@ fn way_word(way: Way) -> &'static str {
     match way {
         Way::Records => "records",
         Way::Start => "start",
+        Way::Form => "form",
     }
 }
 
@@ -709,6 +726,7 @@ pub fn stopped(why: Stop) -> &'static str {
         Stop::Loops => "loops",
         Stop::RunNotSeen => "run_not_seen",
         Stop::RunDisputed => "run_disputed",
+        Stop::SeveralPrompts => "several_prompts",
     }
 }
 
@@ -806,7 +824,7 @@ mod tests {
         let named: BTreeSet<&str> = list.split('`').skip(1).step_by(2).collect();
         let missing: Vec<_> = inside.difference(&named).collect();
         assert!(missing.is_empty(), "the help leaves out {missing:?}");
-        let words = [Way::Records, Way::Start].map(way_word);
+        let words = [Way::Records, Way::Start, Way::Form].map(way_word);
         let other: Vec<_> = named
             .iter()
             .filter(|name| !inside.contains(*name) && !rows.contains(*name))

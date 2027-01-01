@@ -116,12 +116,22 @@
 //! run of it this is, so that is put together from what the events say when the rows are made.
 //! While it cannot be, the row says `untold` in `run` and why, its call stays in the conversation
 //! its event names, and a label the session itself gave there waits. The label of a subagent is put
-//! on the subagent its request names. The calls of a subagent do not say which prompt they served.
+//! on the subagent its request names.
 //!
-//! `tokenprobe setup --for antigravity` writes what to set, and changes nothing. Its agent labels
-//! its work with the tool `label`, and is not told to: no hook of it is run. A label it gives is an
-//! estimate, and reaches the calls of its prompt or of its subagent, not those of the subagents it
-//! started. The rows have no branch, worktree or repository.
+//! `tokenprobe setup --for antigravity` writes what to set, and changes nothing. With the two hooks
+//! it writes, the client runs `tokenprobe hook --for antigravity` before each call of a model and
+//! after each tool call. Before a model call the two conversations, the number of the step to come
+//! and the directory go to `listen`, which asks git for the branch; at the first one of a turn the
+//! agent is told to label, and a subagent is while it has no account. After a tool call that started
+//! a subagent or sent one a message the ids alone go to `listen`. A call has of the place what every
+//! sighting of its run says alike, once as many model calls were seen as calls are told. What started
+//! a subagent is an estimate, and so is every label that comes by it. A later part of the work of a
+//! subagent serves the prompt every message it can answer leads to, and says `several_prompts` where
+//! they lead to more than one.
+//!
+//! Without the hooks its agent labels its work with the tool `label` and is not told to, the rows
+//! have no branch, worktree or repository, and a label reaches the calls of its prompt or of its
+//! subagent, not those of the subagents it started. Either way a label it gives is an estimate.
 //!
 //! # Which account holds
 //!
@@ -191,6 +201,14 @@
 //! the provider, the counts of the tokens, the name of the tool and the number of the step, and of
 //! their resource the name of the service. Nothing else of them is read or kept.
 //!
+//! Of the input of a hook of the Antigravity CLI `tokenprobe hook` reads the name of the event, the
+//! ids of the two conversations and of the tool call, the number of the model call and of the step,
+//! the name of the tool, whether it failed and the directory; of the tool that sends a message the
+//! receiver, and of the one that starts a subagent the id in its result. Nothing else is read: no
+//! message, no argument and no other part of a result, and the text the id was in goes no further.
+//! The directory goes to `listen` alone, which does with it what it does with that of the other
+//! agents.
+//!
 //! `listen` also reads the session records of this machine, below the directory of Claude Code
 //! (`CLAUDE_CONFIG_DIR`, else `.claude` in the home directory), and nothing else there but the meta
 //! files beside those of subagents. It finds them by the id of the session, which has to be a UUID,
@@ -221,6 +239,11 @@
 //! which program listens and for which ledger (`GET /v1/who`). Nothing of the work is in it. `setup
 //! uninstall` ends it. Before each tool call of Codex and at the end of each run `hook` sends the ids
 //! and the directory to that port (`POST /v1/hooks/codex`); taking the hooks out of Codex ends that.
+//! Before each call of a model by the Antigravity CLI `hook` sends to that port the ids of the two
+//! conversations, the number of the step to come and the directory, and after a tool call that
+//! started a subagent or sent one a message the ids alone (`POST /v1/hooks/antigravity`). Of an
+//! input that lacks what is read of it, the name of that member alone is sent. Taking the member
+//! `tokenprobe` out of `hooks.json` ends that.
 //! What cannot be sent is not written to the ledger instead.
 //!
 //! `listen` starts the program that is put at the path it was started by, so who can write there
@@ -288,8 +311,10 @@
 //!
 //! - Claude Code, Codex and the Antigravity CLI are the agents read. Of the last two no events say
 //!   what their calls cost.
-//! - Of the Antigravity CLI no row has a branch, a worktree or a repository, no row of a tool call
-//!   says which call asked for it, and no subagent is tied to what started it.
+//! - No row of a tool call of the Antigravity CLI says which call asked for it. Without its hooks no
+//!   row of it has a branch, a worktree or a repository, and no subagent is tied to what started it.
+//!   With them a run that lost a hook has no place, and when nothing receives what they send the
+//!   user is not told.
 //! - Without the hooks of Codex, or while the user does not trust them there, a session that is at
 //!   work comes into the ledger at the next start of `listen` or by an import, its calls have no
 //!   branch, and its agent is not told to label. With them, the branch of a run is told when the run
@@ -530,11 +555,11 @@ enum Command {
         #[command(subcommand)]
         action: Option<setup::Action>,
     },
-    /// Answer an event of Claude Code or of Codex on standard input, so that its agent labels every
-    /// message. The settings `setup` writes run it; it is not for hand use.
+    /// Answer an event of Claude Code, of Codex or of the Antigravity CLI on standard input, so that
+    /// its agent labels every message. The settings `setup` writes run it; it is not for hand use.
     Hook {
-        /// The port `listen` is given, to say when it does not run, and to send it where a tool call
-        /// of Codex runs.
+        /// The port `listen` is given, to say when it does not run, and to send it what the hooks of
+        /// Codex and of the Antigravity CLI tell.
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
         /// The agent that runs it.
@@ -577,12 +602,13 @@ enum Command {
     /// - row, call, tool_call, session, prompt: what the row is of, by the ids the provider gave
     /// - client: the program that made the call, or asked for the tool call
     /// - at, model, purpose: when the call was made, with which model, and what for
-    /// - serves: the `prompt` it was made for, the `way` that led to it (the `records`, or the `start`
-    ///   of the subagent while no record of its calls is read), `through` which subagents, the
-    ///   prompts that one is `continued` from, and the `strength` of that; or why it is not told
-    ///   (`stopped`), and `at` which subagent
+    /// - serves: the `prompt` it was made for, the `way` that led to it (the `records`; the `start`
+    ///   of the subagent while no record of its calls is read; or a `form` no one promises),
+    ///   `through` which subagents, the prompts that one is `continued` from, and the `strength` of
+    ///   that; or why it is not told (`stopped`), and `at` which subagent
     /// - run: main, or the subagent: its id (`agent`), its `name`, and the tool call it was
-    ///   `started_by`; or why it cannot be said which it is (`untold`)
+    ///   `started_by`, with `started_by_strength` when that only seems so; or why it cannot be said
+    ///   which it is (`untold`)
     /// - asked_by, tool: the call that asked for the tool call, and the name of the tool
     /// - skill: its `name`, and the tool call it was `loaded_by`
     /// - branch, worktree, repo: the names of where the call was made, as seen while it was made,

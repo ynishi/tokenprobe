@@ -6,6 +6,9 @@
 //! tags      all of them: of each of these, of its account, and of the work it served
 //! ```
 //!
+//! Each of these is reached by a way that is sure or only seems so, and a label is no surer on a row
+//! than that way.
+//!
 //! A tool call has its own label nearer than all of these, which are those of its call. One that a run
 //! asked for, by no call that is known, has its own alone, and says the run and the prompt. The commits
 //! it made are facts and not labels: they give no account and no tag. None says that no record names
@@ -87,8 +90,8 @@ pub struct CallRow {
     /// As its line names it.
     pub carried: Option<PromptId>,
     pub served: Served,
-    /// The tool call that started the subagent it is of.
-    pub started_by: Option<ToolCallId>,
+    /// The tool call that started the subagent it is of, and how sure that is.
+    pub started_by: Option<(ToolCallId, Strength)>,
     pub site: Site,
     pub skill: Option<Ran>,
     pub work: Aim,
@@ -100,9 +103,9 @@ pub struct CallRow {
 /// subagent, where one asked.
 #[derive(Clone, Debug)]
 pub enum AskedBy {
-    Call { whole: Whole, served: Served, started_by: Option<ToolCallId> },
+    Call { whole: Whole, served: Served, started_by: Option<(ToolCallId, Strength)> },
     /// A run, and it is not said by which of its calls.
-    Run { asked: AskedIn, served: Served, started_by: Option<ToolCallId> },
+    Run { asked: AskedIn, served: Served, started_by: Option<(ToolCallId, Strength)> },
     /// A run, and it cannot be said which.
     Unplaced { client: Option<ClientName>, why: Unsure, served: Served },
     Unknown,
@@ -193,7 +196,7 @@ impl Making<'_> {
         let Settled { call, whole, stood } = settled;
         Row::Call(Box::new(CallRow {
             carried: carried(&whole).cloned(),
-            started_by: started_by(self.scope, &whole).cloned(),
+            started_by: started_by(self.scope, &whole).map(|(id, way)| (id.clone(), way)),
             site: stood.site(),
             skill: call.skill(),
             costs: costs(&whole, &self.desk.prices),
@@ -214,15 +217,15 @@ impl Making<'_> {
         let asked_by = call.map(|settled| (settled, self.served(settled)));
         let of = asked_by.as_ref().map(|(settled, served)| (*settled, served));
         let work = self.aims.of_tool_call(&id, of);
-        let marks = self.marks(vec![Subject::ToolCall(id.clone())], of, &work);
+        let marks = self.marks(vec![(Subject::ToolCall(id.clone()), Strength::Record)], of, &work);
         let (tool, made) = (self.scope.tool_of(&id).cloned(), self.scope.made_by(&id));
         let asked_by = match (asked_by, who) {
             (Some((settled, served)), _) => {
-                let started_by = started_by(self.scope, &settled.whole).cloned();
+                let started_by = started_by(self.scope, &settled.whole).map(|(id, way)| (id.clone(), way));
                 AskedBy::Call { whole: settled.whole.clone(), served, started_by }
             }
             (None, WhoAsked::Run(asked)) => {
-                let started_by = asker_started_by(self.scope, asked).cloned();
+                let started_by = asker_started_by(self.scope, asked).map(|(id, way)| (id.clone(), way));
                 AskedBy::Run { asked: asked.clone(), served: served_in(self.scope, asked), started_by }
             }
             (None, WhoAsked::Unplaced { client, why }) => {
@@ -240,17 +243,16 @@ impl Making<'_> {
 
     /// The labels of what stands on `own` and, farther off, on what the call stands on, and the tags
     /// of the work when one is told. The work gives no account.
-    fn marks(&self, own: Vec<Subject>, of: Option<(&Settled, &Served)>, work: &Aim) -> Marks {
+    fn marks(&self, own: Vec<(Subject, Strength)>, of: Option<(&Settled, &Served)>, work: &Aim) -> Marks {
         let mut on = own;
         if let Some((settled, served)) = of {
             on.extend(subjects(self.scope, settled, served));
         }
-        let served = of.map(|(_, served)| served);
         let placed = self.placed(&on, of);
         let mut tags: BTreeMap<Tag, BTreeSet<Source>> = BTreeMap::new();
-        for subject in &on {
+        for (subject, way) in &on {
             for (tag, label) in self.standing.tags(subject) {
-                tags.entry(tag.clone()).or_default().insert(by_label(self.scope, label, subject, served));
+                tags.entry(tag.clone()).or_default().insert(by_label(self.scope, label, subject, *way));
             }
         }
         if let Placed::Given { named, source, .. } = &placed {
@@ -278,11 +280,11 @@ impl Making<'_> {
     }
 
     /// The account of the label that holds, else that of the rules.
-    fn placed(&self, on: &[Subject], of: Option<(&Settled, &Served)>) -> Placed {
-        if let Some((subject, named, label)) = self.standing.account(on) {
+    fn placed(&self, on: &[(Subject, Strength)], of: Option<(&Settled, &Served)>) -> Placed {
+        if let Some(((subject, way), named, label)) = self.standing.account(on) {
             // It decides also when the chart in use cannot tell its account: another one would say
             // something it was given over.
-            let source = by_label(self.scope, label, subject, of.map(|(_, served)| served));
+            let source = by_label(self.scope, label, subject, *way);
             return self.given(named, source).unwrap_or(Placed::Unlabelled(Why::OtherChart(named.chart)));
         }
         let Some((settled, _)) = of else { return Placed::Unlabelled(Why::NoCall) };
@@ -324,27 +326,27 @@ impl Making<'_> {
     }
 }
 
-/// What a label of the call can be put on, the nearest first.
-fn subjects(scope: &Scope, settled: &Settled, served: &Served) -> Vec<Subject> {
-    let mut subjects = vec![Subject::Call(settled.whole.id.clone())];
-    subjects.extend(lineage(scope, &settled.call, &settled.whole).into_iter().map(Subject::Agent));
+/// What a label of the call can be put on, the nearest first, each with how sure the way to it is:
+/// the one place that says it.
+fn subjects(scope: &Scope, settled: &Settled, served: &Served) -> Vec<(Subject, Strength)>
+    requires *settled.call.id() == settled.whole.id
+    ensures result.first().is_some_and(|(_, way)| *way == Strength::Record)
+{
+    let mut subjects = vec![(Subject::Call(settled.whole.id.clone()), Strength::Record)];
+    let line = lineage(scope, &settled.call, &settled.whole);
+    subjects.extend(line.into_iter().map(|(agent, way)| (Subject::Agent(agent), way)));
     if let Served::Prompt { id, continued, .. } = served {
-        subjects.extend(continued.iter().chain([id]).cloned().map(Subject::Prompt));
+        let prompts = continued.iter().chain([id]);
+        subjects.extend(prompts.map(|prompt| (Subject::Prompt(prompt.clone()), served.way_to(prompt))));
     }
-    subjects.push(Subject::Session(settled.whole.session.clone()));
+    subjects.push((Subject::Session(settled.whole.session.clone()), Strength::Record));
     subjects
 }
 
 /// The label as the source of a row, as sure there as it is and no surer than the way it came by.
 /// `on` is what it holds on: a label given with a tool call keeps that as its own subject.
-fn by_label(scope: &Scope, label: &Label, on: &Subject, served: Option<&Served>) -> Source {
+fn by_label(scope: &Scope, label: &Label, on: &Subject, way: Strength) -> Source {
     let evidence = label.evidence();
-    // The records alone lead to everything a label can be on but a prompt.
-    let way = if let (Subject::Prompt(prompt), Some(served)) = (on, served) {
-        served.way_to(prompt)
-    } else {
-        Strength::Record
-    };
     let made_with = match label.subject() {
         // The tool call it means, so that a reader finds its row; as it was given, where none is.
         Subject::MadeWith(tool_call) => Some(match scope.meant_by(tool_call) {
@@ -422,13 +424,15 @@ use super::label::{Asked, LabelSet, Placed as PlacedIn};
 #[cfg(test)]
 use super::rules::{Placing, Rules, Wanted};
 #[cfg(test)]
-use super::scope::{families, Family, Records};
+use super::scope::{families, stand, Family, Records};
 #[cfg(test)]
-use super::seen::Sightings;
+use super::seen::Stand;
+#[cfg(test)]
+use super::strand::Resolved;
 #[cfg(test)]
 use super::standing::{Given, Waiting};
 #[cfg(test)]
-use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId, WorktreeName};
+use super::words::{AgentId, BranchName, ChartName, CommitHash, Model, Purpose, RepoName, SessionId, VersionId, WorktreeName};
 
 /// The set of what was asked for at a moment that is the id of the label, and what the hook says the
 /// tool call was made in.
@@ -459,7 +463,7 @@ fn shipped_desk() -> Option<Desk> {
 /// The rows of a scope as texts, and what they leave waiting.
 #[cfg(test)]
 fn texts(calls: Vec<Call>, unasked: Unasked, given: &Given, desk: &Desk, waiting: &mut Waiting) -> Vec<String> {
-    let scope = Scope::of(calls, unasked, Vec::new(), Sightings::default());
+    let scope = Scope::of(Resolved { calls, unasked, ..Resolved::default() }, Vec::new());
     let standing = Standing::of(given, &scope);
     waiting.without(&standing);
     rows(owed(&scope), &scope, &standing, desk).into_iter().map(|row| format!("{:?}", row.write())).collect()
@@ -1004,7 +1008,7 @@ mod tests {
         ];
         let row = tool_row(&records, &sets, "t2");
         let AskedBy::Run { asked, served, started_by } = &row.asked_by else { panic!("{:?}", row.asked_by) };
-        assert_eq!((served.prompt(), started_by), (Some(&prompt("p")), &Some(tool("start"))));
+        assert_eq!((served.prompt(), started_by), (Some(&prompt("p")), &Some((tool("start"), Strength::Record))));
         assert!(matches!(&asked.by, Asker::Agent { id, .. } if *id == agent("a")));
         // Neither the labels of the prompt and of the subagent, nor the work of the prompt.
         assert_eq!((tags(&row.marks), &row.work), (vec!["own"], &Aim::Untold));
@@ -1029,6 +1033,121 @@ mod tests {
         let elsewhere = Some(PlacedIn::InPrompt(prompt("q")));
         let sets = [set_of(1, Subject::MadeWith(tool("t")), Asked::Tag(tag("x")), elsewhere)];
         assert_eq!(waiting(&records, &sets), 1);
+    }
+
+    fn account_set(set: u8, subject: Subject) -> LabelSet {
+        set_of(set, subject, given(11), None)
+    }
+
+    /// A prompt of `a`, which the session started in `e1`, and `b`, which `a` started: of both only
+    /// what seems so is told.
+    fn by_form() -> Records {
+        let main = Records::new().step("s", 0, "e1").model_call("m1", "s", "e1").step("s", 7, "e2").model_call("m2", "s", "e2");
+        let a = main.asked_on("start_a", "s", "e1").seems("a", "start_a").step("a", 0, "a1").model_call("ca", "a", "a1");
+        a.asked_on("start_b", "a", "a1").seems("b", "start_b").step("b", 0, "b1").model_call("cb", "b", "b1")
+    }
+
+    /// REQ-49, REQ-57: a label that comes by what only seems so is an estimate, from the prompt and from
+    /// a subagent above, and is as given on the subagent that made the call.
+    #[test]
+    fn a_label_that_comes_by_what_only_seems_so_is_an_estimate() {
+        let strength = |row: &CallRow| match &row.marks.placed {
+            Placed::Given { source, .. } => Some(source.strength),
+            Placed::Unlabelled(_) => None,
+        };
+        let of_prompt = [account_set(1, Subject::Prompt(prompt("e1")))];
+        for call in ["ca", "cb"] {
+            let row = row(&by_form(), &of_prompt, call);
+            assert_eq!(strength(&row), Some(Strength::Estimate), "{call}");
+        }
+        assert_eq!(strength(&row(&by_form(), &of_prompt, "m1")), Some(Strength::Record));
+        let of_a = [account_set(1, Subject::Agent(AgentId::known("a")))];
+        assert_eq!(strength(&row(&by_form(), &of_a, "ca")), Some(Strength::Record));
+        assert_eq!(strength(&row(&by_form(), &of_a, "cb")), Some(Strength::Estimate));
+        // Of a tag the same.
+        let tagged = [tagged(1, Subject::Agent(AgentId::known("a")), "x")];
+        let by = |call| {
+            let row = row(&by_form(), &tagged, call);
+            let sources = row.marks.tags.into_values().flatten();
+            sources.map(|source| source.strength).collect::<Vec<_>>()
+        };
+        assert_eq!((by("ca"), by("cb")), (vec![Strength::Record], vec![Strength::Estimate]));
+        // Its own account wins over that of the one above.
+        let own = [account_set(1, Subject::Agent(AgentId::known("b"))), account_set(2, Subject::Agent(AgentId::known("a")))];
+        assert_eq!(strength(&row(&by_form(), &own, "cb")), Some(Strength::Record));
+        // A later prompt of the session has no say on what was started before it.
+        let later = [account_set(1, Subject::Prompt(prompt("e2")))];
+        assert_eq!(strength(&row(&by_form(), &later, "ca")), None);
+        // What started `a` is told as an estimate.
+        assert_eq!(row(&by_form(), &[], "ca").started_by, Some((tool("start_a"), Strength::Estimate)));
+    }
+
+    /// The session makes two calls in the prompt `e1`, its model called at two of its steps.
+    fn two_model_calls() -> Records {
+        let records = Records::new().step("s", 1, "e1").step("s", 4, "e1");
+        records.model_call("m1", "s", "e1").model_call("m2", "s", "e1")
+    }
+
+    fn there(branch: &'static str) -> Stand {
+        stand(branch, "w", Some("r"))
+    }
+
+    /// The branch, the worktree and the repository of a row.
+    fn site(records: &Records, of: &str) -> (Option<String>, Option<String>, Option<String>) {
+        let site = row(records, &[], of).site;
+        let text = |name: Option<&str>| name.map(str::to_owned);
+        (
+            text(site.branch.as_ref().map(BranchName::as_str)),
+            text(site.worktree.as_ref().map(WorktreeName::as_str)),
+            text(site.repo.as_ref().map(RepoName::as_str)),
+        )
+    }
+
+    fn named(branch: Option<&str>, worktree: Option<&str>, repo: Option<&str>) -> (Option<String>, Option<String>, Option<String>) {
+        (branch.map(str::to_owned), worktree.map(str::to_owned), repo.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_place_is_said_when_as_many_model_calls_were_seen_as_calls_are_told() {
+        let all = two_model_calls().called("s", 1, there("f")).called("s", 4, there("f"));
+        for call in ["m1", "m2"] {
+            assert_eq!(site(&all, call), named(Some("f"), Some("w"), Some("r")), "{call}");
+        }
+        assert_eq!(site(&all.turned(), "m1"), site(&all, "m1"));
+        // One is missing, also when the other is told twice.
+        let one = two_model_calls().called("s", 1, there("f")).called("s", 1, there("f"));
+        assert_eq!(site(&one, "m1"), named(None, None, None));
+        // One that came to no response is over, and changes nothing where it says the same.
+        let over = all.called("s", 9, there("f")).step("s", 9, "e1");
+        assert_eq!(site(&over, "m1"), named(Some("f"), Some("w"), Some("r")));
+        // Each prompt of the session has the places of its own.
+        let next = two_model_calls().called("s", 1, there("f")).called("s", 4, there("f"));
+        let next = next.step("s", 7, "e2").model_call("m3", "s", "e2").called("s", 7, there("g"));
+        assert_eq!(site(&next, "m1").0.as_deref(), Some("f"));
+        assert_eq!(site(&next, "m3").0.as_deref(), Some("g"));
+    }
+
+    #[test]
+    fn of_the_places_of_a_run_only_what_all_of_them_say_is_said() {
+        let seen = |second: Stand| two_model_calls().called("s", 1, there("f")).called("s", 4, second);
+        let branch = seen(there("g"));
+        assert_eq!(site(&branch, "m1"), named(None, Some("w"), Some("r")));
+        let row_of_branch = row(&branch, &[], "m1");
+        assert!(!tags(&row_of_branch.marks).iter().any(|tag| tag.starts_with("branch:")), "{row_of_branch:?}");
+        assert_eq!(site(&seen(stand("f", "v", Some("r"))), "m1"), named(Some("f"), None, Some("r")));
+        // A place of which no branch was told is not that of any other.
+        assert_eq!(site(&seen(stand("?", "w", Some("r"))), "m1"), named(None, Some("w"), Some("r")));
+        // Where the repository differs, no name is one of it.
+        assert_eq!(site(&seen(stand("f", "w", Some("q"))), "m1"), named(None, None, None));
+        assert_eq!(site(&seen(stand("f", "w", None)), "m1"), named(None, None, None));
+    }
+
+    #[test]
+    fn a_subagent_has_the_places_its_own_model_calls_were_seen_at() {
+        let records = two_model_calls().called("s", 1, there("f")).called("s", 4, there("f"));
+        let child = records.step("a", 0, "a1").model_call("ca", "a", "a1").called("a", 1, stand("g", "v", Some("r")));
+        assert_eq!(site(&child, "ca"), named(Some("g"), Some("v"), Some("r")));
+        assert_eq!(site(&child, "m1"), named(Some("f"), Some("w"), Some("r")));
     }
 
     /// REQ-70, REQ-63: a label of a user stands beside, the account is not touched, and a group

@@ -159,6 +159,7 @@ static CALL: Kind = Kind {
         include_str!("../../migrations/call/0004.sql"),
         include_str!("../../migrations/call/0005.sql"),
         include_str!("../../migrations/call/0006.sql"),
+        include_str!("../../migrations/call/0007.sql"),
     ],
     old: old::CALL,
     loss: Loss {
@@ -173,6 +174,7 @@ static SUBAGENT: Kind = Kind {
         OLD,
         include_str!("../../migrations/subagent/0001.sql"),
         include_str!("../../migrations/subagent/0002.sql"),
+        include_str!("../../migrations/subagent/0003.sql"),
     ],
     old: old::SUBAGENT,
     loss: Loss {

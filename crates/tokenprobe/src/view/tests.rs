@@ -303,7 +303,7 @@ fn call(whole: Whole, served: Served, placed: Placed, work: Aim) -> CallRow {
         carried: whole.carried_prompt.clone(),
         whole,
         served,
-        started_by: Some(word!(ToolCallId, ToolCall, 5)),
+        started_by: Some((word!(ToolCallId, ToolCall, 5), Strength::Estimate)),
         site: Site {
             branch: Some(word!(BranchName, Branch, 1)),
             worktree: Some(word!(WorktreeName, Worktree, 1)),
@@ -337,7 +337,7 @@ fn tool_call(asked_by: Whole, served: Served, placed: Placed, work: Aim) -> Tool
         asked_by: AskedBy::Call {
             whole: asked_by,
             served,
-            started_by: Some(word!(ToolCallId, ToolCall, 8)),
+            started_by: Some((word!(ToolCallId, ToolCall, 8), Strength::Record)),
         },
         made: vec![commit],
         marks: marks_of(placed, &work),

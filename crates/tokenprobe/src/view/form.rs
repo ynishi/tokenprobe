@@ -199,6 +199,8 @@ forms! {
         agent: &'a str => [],
         name: Option<&'a str> => [],
         started_by: Option<&'a str> => [ToolCall],
+        /// Written only when what started it only seems so.
+        started_by_strength [is_some]: Option<&'static str> => [ToolCall],
     }
 
     /// The skill a call was made in.

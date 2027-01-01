@@ -1093,7 +1093,7 @@ fn a_hook_of_a_place_that_cannot_be_read_is_said_and_counted_by_listen() {
     assert!(!said.contains("did not answer"), "{said}");
     loop {
         let line = from.recv_timeout(Duration::from_secs(30)).unwrap();
-        if line.contains("a hook of a place could not be read") {
+        if line.contains("a hook could not be read") {
             break;
         }
     }

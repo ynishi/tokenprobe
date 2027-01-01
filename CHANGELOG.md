@@ -14,10 +14,16 @@ and this project adheres to
   models, sessions and subagents, and its tool calls. What it sends while `listen` does not
   run is lost. A row whose run cannot be told yet says so, and why.
 - The tool `label` takes a label from the Antigravity CLI, as an estimate. It covers what
-  the agent does until it ends its turn, and not the subagents it started.
-- `tokenprobe setup --for antigravity` writes what to set in it, and changes nothing.
-- Not there yet for it: the branch, worktree and repository of a row, telling its agent to
-  label, and a label of the agent reaching its subagents.
+  the agent does until it ends its turn.
+- `tokenprobe setup --for antigravity` writes what to set in it, and changes nothing. With
+  the two hooks it writes, a row has the branch, worktree and repository of where its response
+  was made, the agent is told to label at the start of each turn, and so is a subagent that
+  has no account yet, and a label of a turn reaches the subagents started in it, as an
+  estimate. A run of which a hook was lost has no place on its rows.
+- A row of such a subagent says which tool call started it in `run.started_by`, with
+  `run.started_by_strength`. Where its instructions came from several prompts the row says
+  `several_prompts` and none is chosen, and `serves.way` can be `form`. The first go of a
+  subagent says `start_not_seen` while what started it was not seen.
 - The session records of Codex are read: its calls with their tokens, models, sessions,
   subagents and tool calls, and the worktree and repository they were made in. After the
   update the next start of `listen` takes in those that changed since it began to follow
@@ -37,6 +43,7 @@ and this project adheres to
 
 - When a client hands the label tool an id of the tool call that is no text, the answer says so. It
   said that the client sent none.
+- `listen` counts the `hooks that could not be read`, which it called hooks of a place.
 
 ## [0.5.0] - 2026-12-31
 

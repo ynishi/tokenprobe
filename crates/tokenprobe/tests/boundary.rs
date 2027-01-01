@@ -19,7 +19,7 @@ const ANTIGRAVITY: &[&str] = &["antigravity"];
 /// it is of. The list is kept by hand and not made from the constants of the adapters, so that it is a
 /// check of its own: a word taken out of an adapter would else be looked for no more, and here the
 /// test fails.
-const WORDS: [(&str, &[&str]); 34] = [
+const WORDS: [(&str, &[&str]); 37] = [
     ("git_operation", CLAUDE),
     ("tool_use_result", CLAUDE),
     ("git_branch", CLAUDE),
@@ -56,6 +56,9 @@ const WORDS: [(&str, &[&str]); 34] = [
     ("\"antigravity\"", ANTIGRAVITY),
     ("ANTIGRAVITY_OTEL_ENABLED", ANTIGRAVITY),
     ("API_PROVIDER_GOOGLE_GEMINI", ANTIGRAVITY),
+    ("\"/v1/hooks/antigravity\"", ANTIGRAVITY),
+    ("rootConversationId", ANTIGRAVITY),
+    ("invoke_subagent", ANTIGRAVITY),
 ];
 
 /// The first four as the records have them. The code of the adapter names its fields otherwise, so

@@ -259,16 +259,20 @@ tokenprobe setup --for antigravity
 
 It changes nothing: it writes the variables that make the Antigravity CLI send
 its events, the command that registers the MCP server `tokenprobe mcp`, what
-lets the tool `label` be used without asking, and how to undo it. Keep
-`tokenprobe listen` running: what is sent while it does not run is lost.
+lets the tool `label` be used without asking, two hooks for its `hooks.json`, and
+how to undo it. Keep `tokenprobe listen` running: what is sent while it does not
+run is lost, and nothing tells you so.
 
 A row is written for each response, with its tokens, model, session and run. A
 label the agent gives is an estimate. It covers what the agent does until it ends
-its turn, and not the subagents it started: each gives its own.
+its turn.
 
-Not there yet: the branch, worktree and repository of a row, telling the agent
-to label at the start of a message, and a label of the agent reaching its
-subagents.
+With the hooks, a row also has the branch, worktree and repository of where its
+response was made. The agent is told to label at the start of each turn, and so
+is a subagent that has no account yet, and a label of a turn reaches the
+subagents started in it, as an estimate. Some things are not told: a run that
+lost a hook has no place, and a subagent that was given instructions in several
+turns does not say which one a later part of its work served.
 
 ## Accounts, tags and groups
 

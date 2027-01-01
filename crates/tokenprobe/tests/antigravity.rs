@@ -480,7 +480,7 @@ fn the_tool_says_what_a_label_covers_for_the_client_that_asks() {
     let listed = |client: &str| mcp(&ledger, client, "tools/list", json!({}))["tools"][0].clone();
     let (own, other) = (listed("antigravity-client"), listed("some-client"));
     let said = |tool: &Value| tool["description"].as_str().unwrap().to_string();
-    assert!(said(&own).contains("It does not cover the subagents you start"));
+    assert!(said(&own).contains("Where the hooks of tokenprobe are set, it covers the subagents"));
     assert!(said(&other).contains("and the subagents you start"));
     assert_eq!(own["inputSchema"], other["inputSchema"]);
     cleared(&ledger);
@@ -513,11 +513,352 @@ fn setup_writes_what_to_set_and_changes_nothing() {
             "{why}"
         );
     }
-    // It runs no hook of tokenprobe.
+    // The hooks stand under one name, and each runs `hook` for this client.
+    let from = written.find("\n{").unwrap() + 1;
+    let to = from + written[from..].find("\n}\n").unwrap() + 2;
+    let hooks: Value = serde_json::from_str(&written[from..to]).unwrap();
+    let events = &hooks["tokenprobe"];
+    let before = &events["PreInvocation"][0];
+    let after = &events["PostToolUse"][0];
+    assert_eq!(after["matcher"], "*", "{hooks}");
+    assert_eq!(before, &after["hooks"][0], "{hooks}");
+    let command = before["command"].as_str().unwrap();
     assert!(
-        !run(&ledger, &["hook", "--for", "antigravity"])
+        command.ends_with(" hook --for antigravity --port 4318"),
+        "{command}"
+    );
+    assert!(
+        written.contains("take the member `tokenprobe` out"),
+        "{written}"
+    );
+    assert!(
+        run(&ledger, &["hook", "--for", "antigravity"])
             .status
             .success()
     );
+    cleared(&ledger);
+}
+
+// ---- the hooks ------------------------------------------------------------
+
+/// The conversations where a hook reads an id out of a text, which has the form of a UUID.
+const MAIN: &str = "00000000-0000-4000-8000-000000000001";
+const STARTED: &str = "00000000-0000-4000-8000-000000000002";
+/// The branch the directories of the hook tests are on.
+const BRANCH: &str = "feat/hooked";
+
+/// A repository in a worktree directory named `search`, on [`BRANCH`].
+fn worktree(test: &str) -> PathBuf {
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("antigravity_{test}_place"));
+    let _ = std::fs::remove_dir_all(&place);
+    let directory = place.join("demo/.worktrees/search");
+    std::fs::create_dir_all(&directory).unwrap();
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        let status = command.arg("-C").arg(&directory).args(args).status();
+        assert!(status.unwrap().success(), "{args:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["symbolic-ref", "HEAD", &format!("refs/heads/{BRANCH}")]);
+    directory
+}
+
+/// Runs `hook --for antigravity`: it always succeeds. What it writes and what it says.
+fn hook(ledger: &Path, port: &str, input: &Value) -> (String, String) {
+    let mut child = program(ledger)
+        .args(["hook", "--for", "antigravity", "--port", port])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    to.write_all(input.to_string().as_bytes()).unwrap();
+    drop(to);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (text(out.stdout), text(out.stderr))
+}
+
+/// The input of the hook before a model call, with what stands where the conversation would.
+fn before_a_call(own: &str, directory: &Path, invocation: u64, step: u64) -> Value {
+    json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": own,
+        "rootConversationId": MAIN,
+        "invocationNum": invocation,
+        "initialNumSteps": step,
+        "cwd": directory,
+        "lastUserInput": PRIVATE[2],
+        "transcriptPath": "/srv/hidden",
+    })
+}
+
+/// The input of the hook after the tool call of the session that started a subagent.
+fn started_one(directory: &Path) -> Value {
+    json!({
+        "hookEventName": "PostToolUse",
+        "conversationId": MAIN,
+        "rootConversationId": MAIN,
+        "cwd": directory,
+        "error": "",
+        "lastUserInput": PRIVATE[2],
+        "result": format!("{} in conversation {STARTED}", PRIVATE[2]),
+        "toolCall": {
+            "id": "tool-1",
+            "name": "invoke_subagent",
+            "args": { "Prompt": PRIVATE[2] },
+        },
+    })
+}
+
+fn step_at(strand: &str, go: &str, index: u64) -> Value {
+    record(&[
+        ("event.name", json!("antigravity.step.completed")),
+        ("antigravity.trajectory_id", json!(strand)),
+        ("antigravity.execution_id", json!(go)),
+        ("gen_ai.conversation.id", json!(MAIN)),
+        ("antigravity.step.index", json!(index)),
+    ])
+}
+
+fn tool_of_main(id: &str, index: u64) -> Value {
+    record(&[
+        ("event.name", json!("antigravity.tool.execution")),
+        ("antigravity.trajectory_id", json!("strand-root")),
+        ("antigravity.execution_id", json!("go-1")),
+        ("gen_ai.conversation.id", json!(MAIN)),
+        ("gen_ai.tool.call.id", json!(id)),
+        ("gen_ai.tool.name", json!("invoke_subagent")),
+        ("antigravity.step.index", json!(index)),
+    ])
+}
+
+/// The events of a session that started one subagent, a response each.
+fn a_session_with_a_subagent() -> Vec<Value> {
+    vec![
+        response("response-1", "strand-root", "go-1", MAIN),
+        step_at("strand-root", "go-1", 0),
+        tool_of_main("tool-1", 3),
+        response("response-2", "strand-child", "go-2", STARTED),
+        step_at("strand-child", "go-2", 0),
+    ]
+}
+
+/// The hooks of that session: before each of its two model calls, and after its tool call.
+fn hooks_of_it(directory: &Path) -> Vec<Value> {
+    vec![
+        before_a_call(MAIN, directory, 0, 0),
+        started_one(directory),
+        before_a_call(STARTED, directory, 0, 0),
+    ]
+}
+
+/// The tool `label`, called in the session with the token of the tool call that started the
+/// subagent.
+fn label_of_the_session(ledger: &Path, account: &str) {
+    let params = json!({
+        "name": "label",
+        "arguments": { "account": account },
+        "_meta": {
+            "antigravity.google/conversation_id": MAIN,
+            "antigravity.google/root_conversation_id": MAIN,
+            "progressToken": "strand-root:3",
+        },
+    });
+    let result = mcp(ledger, "antigravity-client", "tools/call", params);
+    assert_eq!(result["isError"], false, "{result}");
+}
+
+#[test]
+fn hooks_and_events_give_rows_their_place_what_started_the_subagent_and_the_label_of_the_prompt() {
+    let ledger = ledger("end_to_end");
+    let directory = worktree("end_to_end");
+    let listener = Listener::start(&ledger);
+    for input in hooks_of_it(&directory) {
+        hook(&ledger, &listener.port, &input);
+    }
+    listener.send(&delivery(&a_session_with_a_subagent()));
+    label_of_the_session(&ledger, "fix");
+    let (said, errors) = listener.stop();
+    assert!(said.contains("places seen: 2\n"), "{said}");
+    assert!(
+        said.contains("sent one a message, as hooks told: 1\n"),
+        "{said}"
+    );
+    assert!(said.contains("hooks that could not be read: 0\n"), "{said}");
+
+    let rows = rows(&ledger);
+    for call in ["response-1", "response-2"] {
+        let row = row(&rows, "call", call);
+        assert_eq!(row["branch"], BRANCH, "{row}");
+        assert_eq!(row["worktree"], "search", "{row}");
+        let account = row["account"].to_string();
+        assert!(
+            account.contains("fix") && account.contains("estimate"),
+            "{row}"
+        );
+    }
+    let child = row(&rows, "call", "response-2");
+    assert_eq!(child["run"]["agent"], STARTED, "{child}");
+    assert_eq!(child["run"]["started_by"], "tool-1", "{child}");
+    assert_eq!(child["run"]["started_by_strength"], "estimate", "{child}");
+    assert_eq!(child["serves"]["prompt"], "go-1", "{child}");
+    assert_eq!(child["serves"]["way"], "form", "{child}");
+
+    // Nothing that is not read is kept or said, and no path is.
+    let kept = bytes(&ledger);
+    let path = directory.to_str().unwrap();
+    for private in PRIVATE.into_iter().chain([path, "/srv/hidden"]) {
+        assert!(!kept.contains(private), "{private} is kept");
+        assert!(!errors.contains(private), "{private} is said");
+    }
+    cleared(&ledger);
+}
+
+#[test]
+fn the_order_of_hooks_and_events_a_second_time_and_a_new_start_change_no_row() {
+    let (together, apart) = (ledger("hooks_together"), ledger("hooks_apart"));
+    let directory = worktree("order");
+    let listener = Listener::start(&together);
+    for input in hooks_of_it(&directory) {
+        hook(&together, &listener.port, &input);
+    }
+    listener.send(&delivery(&a_session_with_a_subagent()));
+    listener.stop();
+
+    for event in a_session_with_a_subagent().iter().rev() {
+        received(&apart, &[delivery(std::slice::from_ref(event))]);
+    }
+    let twice = [hooks_of_it(&directory), hooks_of_it(&directory)].concat();
+    for input in twice.iter().rev() {
+        let listener = Listener::start(&apart);
+        hook(&apart, &listener.port, input);
+        listener.stop();
+    }
+    assert_eq!(ok(&apart, &["rows"]), ok(&together, &["rows"]));
+    cleared(&together);
+    cleared(&apart);
+}
+
+/// The one text a hook adds before a model call; none where it writes nothing.
+fn told(written: &str) -> Option<String> {
+    if written.is_empty() {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(written).unwrap();
+    let text = answer["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let only = json!({ "injectSteps": [{ "systemMessage": { "systemMessage": text } }] });
+    assert_eq!(answer, only);
+    Some(text)
+}
+
+#[test]
+fn the_agent_is_asked_at_the_start_of_a_go_and_a_subagent_while_it_has_no_account() {
+    let ledger = ledger("nudge");
+    let directory = worktree("nudge");
+    let listener = Listener::start(&ledger);
+    let port = listener.port.clone();
+    let at = |own: &str, invocation: u64| {
+        let input = before_a_call(own, &directory, invocation, 0);
+        let (out, said) = hook(&ledger, &port, &input);
+        assert_eq!(said, "");
+        told(&out)
+    };
+    let first = at(MAIN, 0).expect("the session is asked");
+    assert!(first.contains("call the tool `label`"), "{first}");
+    assert!(!first.contains("--prompt"), "{first}");
+    assert_eq!(at(MAIN, 1), None);
+
+    let of_subagent = at(STARTED, 0).expect("the subagent is asked");
+    assert!(
+        of_subagent.contains(&format!("--agent {STARTED} ")),
+        "{of_subagent}"
+    );
+    assert_eq!(at(STARTED, 2), None);
+    ok(
+        &ledger,
+        &[
+            "label",
+            "--by",
+            "me",
+            "--agent",
+            STARTED,
+            "--account",
+            "fix",
+        ],
+    );
+    assert_eq!(at(STARTED, 0), None);
+
+    // A go before this one that has no account is named with its command, and that of a subagent is
+    // not one of them.
+    listener.send(&delivery(&a_session_with_a_subagent()));
+    // The hook reads what is in the calls; a command that reads the rows takes in what waits first.
+    rows(&ledger);
+    let later = at(MAIN, 0).expect("the session is asked");
+    assert!(later.contains("--prompt go-1 "), "{later}");
+    assert!(!later.contains("go-2"), "{later}");
+    label_of_the_session(&ledger, "fix");
+    let later = at(MAIN, 0).expect("the session is asked");
+    assert!(!later.contains("--prompt"), "{later}");
+    listener.stop();
+    cleared(&ledger);
+}
+
+#[test]
+fn without_listen_the_agent_is_asked_all_the_same_and_a_later_call_opens_no_ledger() {
+    let ledger = ledger("alone");
+    let directory = worktree("alone");
+    // Nothing listens at the port of one that was let go.
+    let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = free.local_addr().unwrap().port().to_string();
+    drop(free);
+
+    for input in [
+        before_a_call(MAIN, &directory, 1, 0),
+        started_one(&directory),
+    ] {
+        let (out, said) = hook(&ledger, &port, &input);
+        assert_eq!(out, "");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(said.contains("did not answer"), "{said}");
+        assert!(
+            !said.contains(PRIVATE[2]) && !said.contains(directory.to_str().unwrap()),
+            "{said}"
+        );
+    }
+    assert!(!ledger.exists() && !store(&ledger).path().exists());
+
+    let (out, said) = hook(&ledger, &port, &before_a_call(MAIN, &directory, 0, 0));
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(told(&out).is_some(), "{out}");
+    cleared(&ledger);
+}
+
+#[test]
+fn a_hook_that_lacks_a_member_asks_nothing_and_is_counted() {
+    let ledger = ledger("lacking");
+    let directory = worktree("lacking");
+    let listener = Listener::start(&ledger);
+    let mut input = before_a_call(MAIN, &directory, 0, 0);
+    input.as_object_mut().unwrap().remove("invocationNum");
+    let (out, said) = hook(&ledger, &listener.port, &input);
+    assert_eq!(out, "");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.contains("a hook could not be read: `invocationNum`"),
+        "{said}"
+    );
+    let (summary, errors) = listener.stop();
+    assert!(
+        summary.contains("hooks that could not be read: 1\n"),
+        "{summary}"
+    );
+    assert!(errors.contains("a hook could not be read"), "{errors}");
+    assert!(!errors.contains(PRIVATE[2]), "{errors}");
     cleared(&ledger);
 }

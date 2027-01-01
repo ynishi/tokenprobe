@@ -58,7 +58,29 @@ pub(crate) fn each_fact(
             give(given_in(key, turn, in_turn))?;
         }
     }
+    for tool_call in subagent.every_seeming_starter().each() {
+        give(seems_started_by(key, tool_call))?;
+    }
+    for tool_call in subagent.every_message() {
+        give(sent_to(key, tool_call))?;
+    }
     Ok(())
+}
+
+fn seems_started_by(key: &AgentKey, tool_call: &ToolCallId) -> Fact {
+    Fact::SeemsStartedBy {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
+        tool_call: tool_call.to_string(),
+    }
+}
+
+fn sent_to(key: &AgentKey, tool_call: &ToolCallId) -> Fact {
+    Fact::SentTo {
+        session: key.session.to_string(),
+        agent: key.agent.to_string(),
+        tool_call: tool_call.to_string(),
+    }
 }
 
 pub(crate) fn named(key: &AgentKey) -> Fact {
@@ -108,7 +130,7 @@ fn given_in(key: &AgentKey, turn: &TurnId, in_turn: &TurnId) -> Fact {
 type Tell = fn(&mut Subagent, &Row) -> Result<(), Fault>;
 
 /// Each table with the columns that are read of it.
-const TABLES: [(&str, Tell); 5] = [
+const TABLES: [(&str, Tell); 7] = [
     ("agent FROM subagent", |_, _| Ok(())),
     ("tool_call FROM started_by", |subagent, row| {
         subagent.started_by(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
@@ -126,6 +148,14 @@ const TABLES: [(&str, Tell); 5] = [
     ("turn, in_turn FROM given_in", |subagent, row| {
         let turn = word(row.get::<_, String>(2)?, TurnId::kept)?;
         subagent.was_given(turn, word(row.get::<_, String>(3)?, TurnId::kept)?);
+        Ok(())
+    }),
+    ("tool_call FROM seems_started_by", |subagent, row| {
+        subagent.seems_started_by(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
+        Ok(())
+    }),
+    ("tool_call FROM sent_to", |subagent, row| {
+        subagent.was_sent(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
         Ok(())
     }),
 ];
