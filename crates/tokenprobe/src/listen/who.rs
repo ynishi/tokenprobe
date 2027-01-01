@@ -11,9 +11,11 @@
 //! `setup install` asks again for a while when no one answers: a `listen` that was just started does
 //! not have its port yet. `hook` asks once, since a message of the user waits for it.
 //!
-//! This is the one connection tokenprobe makes by itself. It goes to this machine's loopback address
-//! and the port of `listen`, and holds the path above, the address and nothing else. The hooks make
-//! it at each message, and it ends when they are taken out (`setup uninstall`).
+//! This and [`send`] are the connections tokenprobe makes by itself, to this machine's loopback
+//! address and the port of `listen` alone. The asking holds the path above, the address and nothing
+//! else; the hooks make it at each message of Claude Code, and it ends when they are taken out
+//! (`setup uninstall`). [`send`] is what the hooks of Codex send of a place, before a tool call and at
+//! the end of a run: ids and a directory, or the name of a member the hook lacks.
 //!
 //! The place of the store is told by its digest, since a path names the user.
 
@@ -31,6 +33,8 @@ pub(super) const PATH: &str = "/v1/who";
 /// The longest an answer is waited for, from the start of the connection to its end: a message of
 /// the user waits as long.
 const WAIT: Duration = Duration::from_millis(300);
+/// The longest [`send`] takes.
+const SEND_WAIT: Duration = Duration::from_secs(1);
 /// How long [`awaited`] asks again while no one answers.
 const START: Duration = Duration::from_secs(3);
 /// How long it waits before it asks again.
@@ -121,9 +125,45 @@ pub fn notice(answered: Answered, port: u16, line: &str) -> Option<String> {
     }
 }
 
+/// Sends a body in JSON to a path of the `listen` at this port, and waits for its answer, within
+/// [`SEND_WAIT`] in all: what runs a hook waits as long. An error when it was not taken.
+pub fn send(port: u16, path: &str, body: &[u8]) -> io::Result<()> {
+    let answer = exchange(port, SEND_WAIT, |address| {
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        [head.as_bytes(), body].concat()
+    })?;
+    if status_of(&answer) == Some("200") {
+        Ok(())
+    } else {
+        Err(io::Error::other("what answers at the port did not take it"))
+    }
+}
+
+/// The status an answer of HTTP begins with.
+fn status_of(answer: &[u8]) -> Option<&str> {
+    let line = answer.split(|byte| *byte == b'\r').next()?;
+    std::str::from_utf8(line).ok()?.split(' ').nth(1)
+}
+
 /// The whole answer, as it comes.
 fn answer_at(port: u16) -> io::Result<Vec<u8>> {
-    let until = Instant::now() + WAIT;
+    exchange(port, WAIT, |address| {
+        format!("GET {PATH} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").into_bytes()
+    })
+}
+
+/// One request to a port of this machine and its answer, within `wait` from the start of the
+/// connection to its end.
+fn exchange(
+    port: u16,
+    wait: Duration,
+    request: impl FnOnce(SocketAddr) -> Vec<u8>,
+) -> io::Result<Vec<u8>> {
+    let until = Instant::now() + wait;
     let left = || match until.saturating_duration_since(Instant::now()) {
         Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
         left => Ok(left),
@@ -131,8 +171,7 @@ fn answer_at(port: u16) -> io::Result<Vec<u8>> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, left()?)?;
     stream.set_write_timeout(Some(left()?))?;
-    let asked = format!("GET {PATH} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
-    stream.write_all(asked.as_bytes())?;
+    stream.write_all(&request(address))?;
     let mut answer = Vec::new();
     let mut part = [0; 512];
     while answer.len() < MOST {

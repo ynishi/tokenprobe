@@ -20,7 +20,10 @@ and this project adheres to
 - The tool `label` takes a label from Codex, when `tokenprobe mcp` is registered as an MCP
   server there.
 - An older tokenprobe on the same ledger does not show the rows of Codex.
-- Not there yet for Codex: the branch of a call, and rows while a session is at work.
+- `tokenprobe setup --for codex` writes what to set in Codex, and changes nothing. With its
+  hooks set and trusted there, its agent is told to label each message and each subagent, its
+  calls have their branch, and the rows come while a session is at work. `setup install` is
+  not there for Codex.
 
 ### Changed
 

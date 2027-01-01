@@ -235,11 +235,21 @@ of an earlier one no call is made, and how many records hold such responses is
 said. The rows say which program made each call in `client`, those of Claude Code
 too.
 
-For the agent to label its work, register the MCP server `tokenprobe mcp` with
-Codex. An older tokenprobe on the same ledger does not show the rows of Codex.
+To have the agent label its work, the branch of a call on its row, and the rows
+while a session is at work, set Codex as this says:
 
-Not there yet: the branch of a call, and rows while a session is at work. The
-rows come with the next start of `listen`, or by an import.
+```sh
+tokenprobe setup --for codex
+```
+
+It changes nothing: it writes the commands that register the MCP server
+`tokenprobe mcp`, what lets the tool `label` be used without asking, five hooks
+to add to `hooks.json`, and how to undo it. Codex runs the hooks once you have
+trusted them there with `/hooks`, and asks again when one of them changes.
+Without them the rows come with the next start of `listen`, or by an import, and
+have no branch.
+
+An older tokenprobe on the same ledger does not show the rows of Codex.
 
 ## Accounts, tags and groups
 

@@ -4,31 +4,25 @@
 //! label with are made here alone, and so are the names of the events of the hooks and the matcher.
 //!
 //! ```text
-//! the program, the ledger, the endpoint ─> Wanted { env, hooks, permissions, the MCP server }
+//! the names and commands said outside, the endpoint ─> Wanted { env, hooks, permissions, the MCP server }
 //! a hook ─────────────────> group ─> as the settings hold it
-//! `<program> --ledger <path> label` ─┬─> the permission to run it
-//!                                    └─> label_command ─> what the agent is told to run
+//! `<program> --ledger <path> label` ───> the permission to run it
 //! the MCP server ─────────> add, remove ─> the words of a command ─> typed ─> as a shell takes it
 //! what a hook does ───────> owner ─> another's | ours
 //! a hook runs a command (`tokenprobe hook`), or sends its input to `listen` (the place, ADR-180)
 //! ```
 //!
-//! The permission and the command begin with one text, so what the agent is told to run is what it may
-//! run without asking.
+//! The permission begins with the text of the command the agent is told to run, which is handed here,
+//! so what it is told to run is what it may run without asking.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tokenprobe_core::domain::words::{AgentId, PromptId};
 
 use crate::adapters::claude_code::stand;
 
 /// The name of the program.
 const PROGRAM: &str = "tokenprobe";
-/// The name of the MCP server.
-pub const SERVER: &str = "tokenprobe";
-/// The name of its tool that gives labels, and of the command that does.
-pub const LABEL: &str = "label";
 
 /// The events of Claude Code the hooks are for.
 pub mod event {
@@ -60,15 +54,10 @@ const HOOK: [&str; 2] = ["hook", "--port"];
 /// message.
 const TAIL: &str = " || true";
 
-/// The name Claude Code gives the tool `label` of the MCP server.
-pub fn label_tool() -> String {
-    format!("mcp__{SERVER}__{LABEL}")
+/// The name Claude Code gives a tool of an MCP server.
+pub fn label_tool(server: &str, tool: &str) -> String {
+    format!("mcp__{server}__{tool}")
 }
-
-/// A path is no text, so no command can name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a path is no text, so no command can name it")]
-pub struct NoText;
 
 /// When a hook is run.
 pub enum At {
@@ -162,15 +151,18 @@ impl WantedHook {
     }
 }
 
-/// The work an agent is told to label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Work<'a> {
-    /// What the user asked for.
-    Prompt(&'a PromptId),
-    /// That of a subagent.
-    Agent(&'a AgentId),
-    /// What the user asked for before that, which is over by now.
-    Earlier(&'a PromptId),
+/// What tokenprobe is called and how it is run, as it is said outside for every agent.
+pub struct Given {
+    /// The name of the MCP server.
+    pub name: &'static str,
+    /// The name of its tool that gives labels.
+    pub tool: &'static str,
+    /// The command that serves it, a word each.
+    pub server: Vec<String>,
+    /// The program and its ledger as words of a shell.
+    pub line: String,
+    /// The command that gives a label, as far as it is the same for every one.
+    pub command: String,
 }
 
 /// Everything to set.
@@ -185,29 +177,27 @@ pub struct Wanted {
     pub server: Vec<String>,
     /// The program and its ledger as words of a shell, to put a command after.
     pub line: String,
-}
-
-/// The command that gives a label, as far as it is the same for every one.
-fn labelling(line: &str) -> String {
-    format!("{line} {LABEL}")
+    /// The name of the MCP server.
+    pub name: &'static str,
 }
 
 impl Wanted {
-    /// What to set for a program and a ledger, whose paths are absolute, and the endpoint `listen`
-    /// is reached at, with its port.
-    pub fn of(program: &Path, ledger: &Path, endpoint: &str, port: u16) -> Result<Wanted, NoText> {
-        let (program, ledger) = (
-            program.to_str().ok_or(NoText)?,
-            ledger.to_str().ok_or(NoText)?,
-        );
-        let line = typed(&[program, "--ledger", ledger].map(String::from));
+    /// What to set for what is given and the endpoint `listen` is reached at, with its port.
+    pub fn of(given: Given, endpoint: &str, port: u16) -> Wanted {
+        let Given {
+            name,
+            tool,
+            server,
+            line,
+            command,
+        } = given;
         let env = vec![
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "1".to_string()),
             ("OTEL_LOGS_EXPORTER", "otlp".to_string()),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json".to_string()),
             ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint.to_string()),
         ];
-        let matcher = label_tool();
+        let matcher = label_tool(name, tool);
         let [hook, port_of] = HOOK;
         let commands =
             [At::Prompt, At::Subagent, At::Stop, At::ToolDone { matcher }].map(|at| WantedHook {
@@ -224,28 +214,14 @@ impl Wanted {
             },
             timeout: HTTP_TIMEOUT,
         });
-        let server = [program, "--ledger", ledger, "mcp"];
-        Ok(Wanted {
+        Wanted {
             env,
             hooks: commands.into_iter().chain(sent).collect(),
-            permissions: vec![label_tool(), format!("Bash({}:*)", labelling(&line))],
-            server: server.map(String::from).to_vec(),
+            permissions: vec![label_tool(name, tool), format!("Bash({command}:*)")],
+            server,
             line,
-        })
-    }
-
-    /// The command an agent gives its work an account with, up to the name of the account.
-    pub fn label_command(&self, work: Work<'_>) -> String {
-        // What is said of work that is over is an estimate (REQ-46).
-        let (on, happens) = match work {
-            Work::Prompt(id) => (["--prompt", id.as_str()], true),
-            Work::Agent(id) => (["--agent", id.as_str()], true),
-            Work::Earlier(id) => (["--prompt", id.as_str()], false),
-        };
-        let record = happens.then_some("--record");
-        let rest = on.into_iter().chain(["--by", "agent"]).chain(record);
-        let rest: Vec<String> = rest.chain(["--account"]).map(String::from).collect();
-        format!("{} {}", labelling(&self.line), typed(&rest))
+            name,
+        }
     }
 
     /// Whether this command of an MCP server is tokenprobe's for the ledger wanted, of whatever
@@ -259,8 +235,8 @@ impl Wanted {
 }
 
 /// The command that adds the MCP server this command serves, a word each.
-pub fn add(server: &[String]) -> Vec<String> {
-    let words = ["claude", "mcp", "add", "--scope", "user", SERVER, "--"];
+pub fn add(name: &str, server: &[String]) -> Vec<String> {
+    let words = ["claude", "mcp", "add", "--scope", "user", name, "--"];
     words
         .into_iter()
         .map(String::from)
@@ -269,8 +245,8 @@ pub fn add(server: &[String]) -> Vec<String> {
 }
 
 /// The command that removes the MCP server, a word each.
-pub fn remove() -> Vec<String> {
-    ["claude", "mcp", "remove", "--scope", "user", SERVER]
+pub fn remove(name: &str) -> Vec<String> {
+    ["claude", "mcp", "remove", "--scope", "user", name]
         .map(String::from)
         .to_vec()
 }
@@ -379,37 +355,18 @@ mod tests {
     use super::*;
 
     fn wanted(ledger: &str) -> Wanted {
-        let program = Path::new("/opt/bin/tokenprobe");
-        Wanted::of(program, Path::new(ledger), "http://localhost:1", 1).expect("texts")
-    }
-
-    #[test]
-    fn what_the_agent_is_told_to_run_is_what_it_may_run() {
-        let (prompt, agent) = (
-            PromptId::new("p 1").expect("an id"),
-            AgentId::new("a1").expect("an id"),
-        );
-        for ledger in ["/srv/ledger.jsonl", "/srv/it's here/ledger.jsonl"] {
-            let wanted = wanted(ledger);
-            let [tool, command] = wanted.permissions.as_slice() else {
-                panic!("two rules")
-            };
-            assert_eq!(tool, "mcp__tokenprobe__label");
-            let allowed = command
-                .strip_prefix("Bash(")
-                .and_then(|rule| rule.strip_suffix(":*)"));
-            let allowed = allowed.expect("a rule for the beginning of a command");
-            for (work, on) in [
-                (Work::Prompt(&prompt), "--prompt 'p 1'"),
-                (Work::Agent(&agent), "--agent a1"),
-            ] {
-                let told = wanted.label_command(work);
-                let rest = told
-                    .strip_prefix(allowed)
-                    .expect("it begins as the rule does");
-                assert_eq!(rest, format!(" {on} --by agent --record --account"));
-            }
-        }
+        let program = "/opt/bin/tokenprobe";
+        let line = typed(&[program, "--ledger", ledger].map(String::from));
+        let given = Given {
+            name: "tokenprobe",
+            tool: "label",
+            server: [program, "--ledger", ledger, "mcp"]
+                .map(String::from)
+                .to_vec(),
+            command: format!("{line} label"),
+            line,
+        };
+        Wanted::of(given, "http://localhost:1", 1)
     }
 
     #[test]

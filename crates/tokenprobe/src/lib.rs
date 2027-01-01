@@ -38,7 +38,7 @@
 //! session records ─ listen ─┤
 //! events ────────── listen ─┤
 //! where it runs ─── listen ─┼─> the calls, the subagents ──┐
-//! the client ────── hook ───┘                              │
+//! the clients ───── hook ───┘                              │
 //! an agent ──────── mcp ────┐                              ├─> rows | spans | report
 //! you ───────────── label ──┴─> the labels ────────────────┤
 //!          chart, rules, group, prices ─> each its own ────┘
@@ -59,7 +59,8 @@
 //! | `listen` | the receiver of the events, and of the hooks that say where a tool call runs; after each it reads on in the session records |
 //! | `branch` | the branch checked out in a directory, as git says it |
 //! | `hook` | what has the agent label every message |
-//! | `setup` | what Claude Code is set to, shown, put in and taken out |
+//! | `setup` | what Claude Code is set to, shown, put in and taken out; what Codex is set to, shown |
+//! | `labelling` | the command an agent gives a label with, and the names of the MCP server and its tool |
 //! | `view` | what the rows and the spans look like, and which fields of them are handed over |
 //! | `settings` | what the user says each tool is handed, and which directory is which repository |
 //! | `system` | the time, ids, and the places of the ledger and of the settings |
@@ -95,11 +96,18 @@
 //!
 //! # Codex
 //!
-//! Of Codex the session records alone are read, by `listen` when it starts and by `import`. A call is
-//! a response that the record names by an id, which earlier versions of Codex do not write. Its
-//! agent labels its work with the tool `label`, when the MCP server `tokenprobe mcp` is set in Codex.
-//! The calls of a client that is named are in tables of their own, so an older tokenprobe shows none
-//! of them.
+//! Of Codex the calls are read from its session records alone, by `listen` and by `import`: its
+//! events are not received. A call is a response that the record names by an id, which earlier
+//! versions of Codex do not write. Its agent labels its work with the tool `label`, when the MCP
+//! server `tokenprobe mcp` is set in Codex. The calls of a client that is named are in tables of
+//! their own, so an older tokenprobe shows none of them.
+//!
+//! `tokenprobe setup --for codex` writes what to set, and changes nothing. With its hooks set and
+//! trusted, Codex runs `tokenprobe hook --for codex`: at a message and at the start of a subagent
+//! the agent is told to label, as with Claude Code; before a tool call and at the end of a run the
+//! ids and the directory are sent to `listen`, which asks git for the branch and reads on in the
+//! records of that session. So the rows of a session at work come in, with their branch. It does not
+//! hold the agent at its stop.
 //!
 //! # Which account holds
 //!
@@ -159,7 +167,10 @@
 //! session, the prompt, the subagent and the tool call, and the directory. It starts `git`, the one
 //! `PATH` leads to, to ask which branch is checked out in that directory, and asks it nothing else: no
 //! commit, no remote and no history is read. The directory is used for that and to name the worktree
-//! and the repository, and is not kept. The answer to a hook tells the agent nothing.
+//! and the repository, and is not kept. The answer to a hook tells the agent nothing. Of a hook of
+//! Codex it is sent the ids and the directory alone, by `tokenprobe hook`, and does the same with
+//! them. That command reads of its input the name of the event, those ids and the directory: no
+//! message, nothing a tool was given and no answer of the agent.
 //!
 //! `listen` also reads the session records of this machine, below the directory of Claude Code
 //! (`CLAUDE_CONFIG_DIR`, else `.claude` in the home directory), and nothing else there but the meta
@@ -186,10 +197,12 @@
 //! they let the agent do without asking is to label: the tool, and the command `label` for this
 //! ledger.
 //!
-//! At each message `hook` connects to the port of `listen` on this machine's loopback address, and
-//! `setup install` does so at its end, again for a moment while no one answers, to ask which program
-//! listens and for which ledger (`GET /v1/who`). Nothing of the work is in it. `setup uninstall` ends
-//! it.
+//! At each message of Claude Code `hook` connects to the port of `listen` on this machine's loopback
+//! address, and `setup install` does so at its end, again for a moment while no one answers, to ask
+//! which program listens and for which ledger (`GET /v1/who`). Nothing of the work is in it. `setup
+//! uninstall` ends it. Before each tool call of Codex and at the end of each run `hook` sends the ids
+//! and the directory to that port (`POST /v1/hooks/codex`); taking the hooks out of Codex ends that.
+//! What cannot be sent is not written to the ledger instead.
 //!
 //! `listen` starts the program that is put at the path it was started by, so who can write there
 //! decides what runs, as at every start by that path.
@@ -254,9 +267,12 @@
 //!
 //! # Limitations
 //!
-//! - Claude Code and Codex are the agents read. Of Codex there is no hook: a session that is at work
-//!   comes into the ledger at the next start of `listen` or by an import, its calls have no branch,
-//!   its agent is not told to label, and no events say what its calls cost.
+//! - Claude Code and Codex are the agents read. Of Codex no events say what its calls cost.
+//! - Without the hooks of Codex, or while the user does not trust them there, a session that is at
+//!   work comes into the ledger at the next start of `listen` or by an import, its calls have no
+//!   branch, and its agent is not told to label. With them, the branch of a run is told when the run
+//!   ends: one that is interrupted has none, and so has one that lost a hook.
+//! - The agent of Codex is not held at its stop, and `setup install` is not there for it.
 //! - A response of a version of Codex that gives it no id is no call. `import` and `listen` say how
 //!   many records hold such responses.
 //! - The row of a tool call of Codex says the run and the prompt that asked for it, and not the call.
@@ -365,6 +381,7 @@ pub mod adapters;
 mod branch;
 mod command;
 mod hook;
+mod labelling;
 mod listen;
 mod mcp;
 pub mod records;
@@ -381,8 +398,11 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::builder::PossibleValue;
+use clap::{Parser, Subcommand, ValueEnum};
 use tokenprobe_core::app::stopped::Stopped;
+
+use adapters::Agent;
 
 use command::chart::ChartArgs;
 use command::group::GroupAction;
@@ -405,6 +425,17 @@ struct Cli {
     ledger: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+/// An agent, as `--for` names it.
+impl ValueEnum for Agent {
+    fn value_variants<'a>() -> &'a [Agent] {
+        &Agent::ALL
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(PossibleValue::new(self.typed()).help(self.title()))
+    }
 }
 
 #[derive(Subcommand)]
@@ -431,7 +462,8 @@ enum Command {
     /// starts, what was added while it did not run. The records are those of this machine, in the
     /// directory `CLAUDE_CONFIG_DIR` names, else in `.claude` of the home directory. `import` is for
     /// those of before. At its start it reads the records of Codex in the same way, in the
-    /// directory `CODEX_HOME` names, else in `.codex` of the home directory.
+    /// directory `CODEX_HOME` names, else in `.codex` of the home directory. With the hooks
+    /// `setup --for codex` writes, it reads on in those of a session that is at work too.
     ///
     /// When another program is put at the path it was started by, as an update does, it goes over
     /// to that one by itself, once that one passed `--check`. One that fails it is tried again
@@ -447,20 +479,29 @@ enum Command {
         check: bool,
     },
     /// Write what to set so that Claude Code sends its events, has the tool `label` and has its
-    /// agent label every message; or set it (`install`), or take it out again (`uninstall`).
+    /// agent label every message; or set it (`install`), or take it out again (`uninstall`). With
+    /// `--for codex`, write what to set in Codex; `install` and `uninstall` are not there for it
+    /// yet.
     Setup {
         /// The port `listen` is given.
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
+        /// The agent that is set.
+        #[arg(long = "for", value_enum, default_value_t = Agent::ClaudeCode, global = true)]
+        agent: Agent,
         #[command(subcommand)]
         action: Option<setup::Action>,
     },
-    /// Answer an event of Claude Code on standard input, so that its agent labels every message.
-    /// The settings `setup` writes run it; it is not for hand use.
+    /// Answer an event of Claude Code or of Codex on standard input, so that its agent labels every
+    /// message. The settings `setup` writes run it; it is not for hand use.
     Hook {
-        /// The port `listen` is given, to say when it does not run.
+        /// The port `listen` is given, to say when it does not run, and to send it where a tool call
+        /// of Codex runs.
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
+        /// The agent that runs it.
+        #[arg(long = "for", value_enum, default_value_t = Agent::ClaudeCode)]
+        agent: Agent,
     },
     /// Show, choose or change the charts of accounts. The one tokenprobe provides is used until
     /// another is chosen.
@@ -639,8 +680,8 @@ fn is_closed(error: &(dyn Error + 'static)) -> bool {
 fn run(cli: Cli) -> Outcome<()> {
     let ledger = system::ledger_of(cli.ledger);
     // Before anything that can fail: the hook never fails the command.
-    if let Command::Hook { port } = cli.command {
-        hook::run(ledger, port);
+    if let Command::Hook { port, agent } = cli.command {
+        hook::run(ledger, port, agent);
         return Ok(());
     }
     let ledger = &ledger?;
@@ -648,7 +689,11 @@ fn run(cli: Cli) -> Outcome<()> {
         Command::Import { path, repos } => command::import::run(ledger, &path, repos.as_deref()),
         Command::Listen { check: true, .. } => listen::check(ledger),
         Command::Listen { port, check: false } => listen::run(ledger, port),
-        Command::Setup { port, action } => setup::run(ledger, port, action),
+        Command::Setup {
+            port,
+            agent,
+            action,
+        } => setup::run(ledger, port, agent, action),
         // Answered above.
         Command::Hook { .. } => Ok(()),
         Command::Chart(args) => command::chart::run(ledger, args),

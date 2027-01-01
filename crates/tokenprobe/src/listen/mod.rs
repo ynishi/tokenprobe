@@ -12,16 +12,18 @@
 //! what is kept, in the event log ─> taker ─> the calls, the subagents
 //! the session of what is kept ─> follower ─> records: what was added to them ─> the same
 //! POST /v1/metrics ─> guard ─> body, as of the logs ─> received, not read
-//! POST /v1/hooks/claude-code ─> guard ─> body, as of the logs ─> what it says of a place
+//! POST /v1/hooks/claude-code ─┬─> guard ─> body, as of the logs ─> what it says of a place
+//! POST /v1/hooks/codex ───────┘
 //!      ├─ a hook of no place, or one that cannot be read ─> counted if it cannot ─> received
 //!      └─ the branch of its directory (git), the repositories (the settings) ─> keeper, as above
 //! GET /v1/who ─> where it comes from alone is guarded ─> which program, and for which store
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
 //!
-//! Which agent's a request is, its path says: there is a path for the hooks of a place of each that has
-//! them ([`Agent::place_path`]), and that of the log export is one, whose deliveries are those of
-//! [`crate::adapters::OF_LOGS`].
+//! Which agent's a request is, its path says: there is a path for the hooks of a place of each
+//! ([`Agent::place_path`]). Claude Code sends the input of its hook there; of Codex the command `hook`
+//! sends the ids and the directory of it, or the name of the member it lacks where it tells no place.
+//! That of the log export is one, whose deliveries are those of [`crate::adapters::OF_LOGS`].
 //!
 //! After an update it goes over to the new program by itself (ADR-169, ADR-183):
 //!
@@ -286,11 +288,7 @@ impl Shared {
     /// answered as received: one of no place is, and one that cannot be read, which would be no
     /// better when sent again. It waits for git and reads the settings.
     fn look(&self, from: Agent, body: &[u8]) -> bool {
-        // An agent with no such hook has no path, so none comes here for it.
-        let Some(read) = from.notice(body) else {
-            return true;
-        };
-        let noticed = match read {
+        let noticed = match from.notice(body) {
             Ok(Some(noticed)) => noticed,
             Ok(None) => return true,
             Err(_) => {
@@ -642,9 +640,7 @@ async fn receive(
         .route("/v1/logs", post(logs))
         .route("/v1/metrics", post(metrics));
     for from in Agent::ALL {
-        let Some(path) = from.place_path() else {
-            continue;
-        };
+        let path = from.place_path();
         let of_places = move |state: State<Arc<Shared>>, guarded: Guarded, request: Request| {
             hooked(from, state, guarded, request)
         };

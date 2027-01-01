@@ -4,11 +4,14 @@
 mod common;
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokenprobe::adapters::codex::hook::LIMIT;
 use tokenprobe::adapters::{Agent, Repos, UnreadBefore};
 use tokenprobe::records::{Following, ReadOn, Records, read_file};
 use tokenprobe_core::domain::words::{Moment, SessionId, ToolCallId};
@@ -673,4 +676,425 @@ fn each_file_of_a_thread_is_a_record_and_keeps_its_name_when_it_is_moved() {
     fs::create_dir_all(&archived).unwrap();
     fs::rename(first, archived.join(name(SESSION))).unwrap();
     assert_eq!(found(SESSION), all);
+}
+
+// ---- the hooks ------------------------------------------------------------
+
+/// The branch the directories of the hook tests are on.
+const BRANCH: &str = "feat/hooked";
+
+/// A `listen` that reads the records below `codex`, stopped when the test is done with it.
+struct Listening(Child, String);
+
+impl Listening {
+    fn start(ledger: &Path, codex: &Path) -> Listening {
+        let mut child = program(ledger, &["listen", "--port", "0"])
+            .env("CODEX_HOME", codex)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        let port = line.trim().rsplit(':').next().unwrap().to_string();
+        Listening(child, port)
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A repository in a worktree directory named `search`, on [`BRANCH`].
+fn worktree(place: &Path) -> PathBuf {
+    let directory = place.join("demo/.worktrees/search");
+    fs::create_dir_all(&directory).unwrap();
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        let status = command.arg("-C").arg(&directory).args(args).status();
+        assert!(status.unwrap().success(), "{args:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["symbolic-ref", "HEAD", &format!("refs/heads/{BRANCH}")]);
+    directory
+}
+
+/// The input of a hook of Codex, with what stands where the conversation would.
+fn hook_input(name: &str, directory: &Path, more: Value) -> Value {
+    let mut input = json!({
+        "hook_event_name": name,
+        "session_id": SESSION,
+        "turn_id": "t1",
+        "cwd": directory,
+        "prompt": "words-of-the-conversation",
+        "tool_input": { "command": "command-that-was-run" },
+        "last_assistant_message": "words-of-the-conversation",
+    });
+    for (member, value) in more.as_object().unwrap() {
+        input[member] = value.clone();
+    }
+    input
+}
+
+/// Runs `hook --for codex`: it always succeeds. What it writes and what it says.
+fn hook(ledger: &Path, port: &str, input: &str) -> (String, String) {
+    let mut child = program(ledger, &["hook", "--for", "codex", "--port", port])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    to.write_all(input.as_bytes()).unwrap();
+    drop(to);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (text(out.stdout), text(out.stderr))
+}
+
+/// A hook of a place: it writes nothing and says nothing.
+fn placed(ledger: &Path, port: &str, input: &Value) {
+    let (out, said) = hook(ledger, port, &input.to_string());
+    assert_eq!((out.as_str(), said.as_str()), ("", ""), "{input}");
+}
+
+/// The rows once there is one for each of these calls: records are read a moment after a hook.
+fn rows_with(ledger: &Path, calls: &[&str]) -> Vec<Value> {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let rows = rows(ledger);
+        let has = |call: &&str| rows.iter().any(|row| row["call"] == *call);
+        if calls.iter().all(has) {
+            return rows;
+        }
+        assert!(Instant::now() < until, "{rows:#?}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn the_hooks_of_a_session_at_work_give_its_calls_their_branch() {
+    let place = place("hooks");
+    let (ledger, codex) = (place.join("ledger.jsonl"), place.join("codex"));
+    let directory = worktree(&place);
+    let cwd = directory.to_str().unwrap();
+    let listening = Listening::start(&ledger, &codex);
+    let port = listening.1.as_str();
+    let main = [
+        meta(SESSION, None),
+        started("t1", None),
+        context("t1", cwd),
+        usage(SESSION, "t1", "r1"),
+        item(SESSION, "t1", command("cmd1")),
+        item(SESSION, "t1", activity("spawn1", "started", CHILD)),
+    ];
+    let child = [
+        meta(CHILD, Some(SESSION)),
+        started("c1", Some("t1")),
+        context("c1", cwd),
+        usage(CHILD, "c1", "r2"),
+        item(CHILD, "c1", command("cmd2")),
+    ];
+    let sessions = "sessions/2030/01/02";
+    write(&codex, sessions, &name(SESSION), &main);
+    write(&codex, sessions, &name(CHILD), &child);
+
+    let asked = |tool_call: &str, more: Value| {
+        let mut input = hook_input("PreToolUse", &directory, more);
+        input["tool_use_id"] = json!(tool_call);
+        placed(&ledger, port, &input);
+    };
+    asked("cmd1", json!({}));
+    asked("spawn1", json!({}));
+    asked("cmd2", json!({ "agent_id": CHILD, "turn_id": "c1" }));
+    let end = json!({ "agent_id": CHILD, "turn_id": "c1" });
+    placed(&ledger, port, &hook_input("SubagentStop", &directory, end));
+    placed(&ledger, port, &hook_input("Stop", &directory, json!({})));
+    label(&ledger, CHILD, "c1", "label1", "fix");
+
+    let rows = rows_with(&ledger, &["r1", "r2"]);
+    for call in ["r1", "r2"] {
+        let row = row(&rows, "call", call);
+        assert_eq!(row["branch"], BRANCH, "{row}");
+        assert_eq!(row["worktree"], "search", "{row}");
+        assert_eq!(row["client"], "codex", "{row}");
+    }
+    // The record, the request to the MCP server and the hook name one subagent by the same id.
+    assert_eq!(account(row(&rows, "call", "r2")), Some("fix"));
+    drop(listening);
+    let kept = common::bytes(&ledger);
+    for private in ["words-of-the-conversation", "command-that-was-run", cwd] {
+        assert!(!kept.contains(private), "{private}");
+    }
+}
+
+#[test]
+fn a_run_that_lost_a_hook_or_moved_has_no_branch() {
+    for lost in ["the end", "a tool call", "the same branch"] {
+        let place = place(&format!("hooks_without_{}", lost.replace(' ', "_")));
+        let (ledger, codex) = (place.join("ledger.jsonl"), place.join("codex"));
+        let directory = worktree(&place);
+        let listening = Listening::start(&ledger, &codex);
+        let port = listening.1.as_str();
+        let main = [
+            meta(SESSION, None),
+            started("t1", None),
+            context("t1", directory.to_str().unwrap()),
+            usage(SESSION, "t1", "r1"),
+            item(SESSION, "t1", command("cmd1")),
+            item(SESSION, "t1", command("cmd2")),
+        ];
+        write(&codex, "sessions/2030/01/02", &name(SESSION), &main);
+        let asked = |tool_call: &str| {
+            let more = json!({ "tool_use_id": tool_call });
+            placed(&ledger, port, &hook_input("PreToolUse", &directory, more));
+        };
+        asked("cmd1");
+        if lost == "the same branch" {
+            // Between the two the branch is another.
+            let mut git = Command::new("git");
+            git.arg("-C").arg(&directory);
+            git.args(["symbolic-ref", "HEAD", "refs/heads/other"]);
+            assert!(git.status().unwrap().success());
+        }
+        if lost != "a tool call" {
+            asked("cmd2");
+        }
+        if lost != "the end" {
+            placed(&ledger, port, &hook_input("Stop", &directory, json!({})));
+        }
+        let rows = rows_with(&ledger, &["r1"]);
+        let row = row(&rows, "call", "r1");
+        assert_eq!(row["branch"], Value::Null, "{lost}: {row}");
+    }
+}
+
+#[test]
+fn without_listen_or_with_a_broken_input_the_hook_succeeds_and_writes_nothing() {
+    let place = place("hooks_alone");
+    let ledger = place.join("ledger.jsonl");
+    // Nothing listens at the port of one that was let go.
+    let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = free.local_addr().unwrap().port().to_string();
+    drop(free);
+    let directory = place.join("command-that-was-run");
+    for name in ["PreToolUse", "Stop", "SubagentStop"] {
+        let more = json!({ "tool_use_id": "cmd1", "agent_id": CHILD });
+        let input = hook_input(name, &directory, more).to_string();
+        for input in [input.as_str(), "words-of-the-conversation"] {
+            let (out, said) = hook(&ledger, &port, input);
+            assert_eq!(out, "", "{name}");
+            assert_eq!(said.lines().count(), 1, "{said}");
+            assert!(
+                !said.contains("words-of-the-conversation")
+                    && !said.contains("command-that-was-run"),
+                "{said}"
+            );
+        }
+    }
+    // One that lacks what tells a place says so, and that `listen` did not take it, on one line.
+    let input = hook_input("PreToolUse", &directory, json!({})).to_string();
+    let (out, said) = hook(&ledger, &port, &input);
+    assert_eq!(out, "");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.contains("`tool_use_id`") && said.contains("did not answer"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("words-of-the-conversation") && !said.contains("command-that-was-run"),
+        "{said}"
+    );
+    // Neither the ledger nor its store was made.
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 0);
+}
+
+#[test]
+fn a_message_is_answered_as_one_of_claude_code_is_and_a_subagent_is_not_kept() {
+    let place = place("hooks_told");
+    let ledger = place.join("ledger.jsonl");
+    let told = |input: Value| {
+        let (out, _) = hook(&ledger, "1", &input.to_string());
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(answer["systemMessage"], Value::Null, "{answer}");
+        answer["hookSpecificOutput"].clone()
+    };
+    let message = told(hook_input("UserPromptSubmit", &place, json!({})));
+    assert_eq!(message["hookEventName"], "UserPromptSubmit");
+    let of_message = message["additionalContext"].as_str().unwrap();
+    assert!(of_message.contains("--prompt t1 "), "{of_message}");
+    assert!(!of_message.contains("words-of-the-conversation"));
+
+    let claude = json!({ "hook_event_name": "UserPromptSubmit", "session_id": SESSION,
+        "prompt_id": "t1" });
+    let mut child = program(&ledger, &["hook", "--port", "1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{claude}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["hookSpecificOutput"], message);
+
+    let start = json!({ "agent_id": CHILD, "turn_id": "c1" });
+    let start = told(hook_input("SubagentStart", &place, start));
+    assert_eq!(start["hookEventName"], "SubagentStart");
+    let of_start = start["additionalContext"].as_str().unwrap();
+    assert!(
+        of_start.contains(&format!("--agent {CHILD} ")),
+        "{of_start}"
+    );
+    let store = common::store(&ledger);
+    assert!(!store.path().join("subagent.db").exists());
+}
+
+#[test]
+fn setup_for_codex_writes_what_to_set_and_changes_nothing() {
+    let place = place("setup");
+    let ledger = place.join("ledger.jsonl");
+    let codex = place.join("codex");
+    let set = |args: &[&str]| {
+        program(&ledger, args)
+            .env("CODEX_HOME", &codex)
+            .output()
+            .unwrap()
+    };
+    let out = set(&["setup", "--for", "codex"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    for said in [
+        "codex mcp add tokenprobe -- ",
+        "codex mcp remove tokenprobe",
+        "[mcp_servers.tokenprobe.tools.label]\napproval_mode = \"approve\"",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    if !cfg!(windows) {
+        for said in [
+            "hook --for codex --port 4318 || true",
+            "/hooks",
+            "SubagentStop",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+    }
+    for action in ["install", "uninstall"] {
+        let out = set(&["setup", "--for", "codex", action]);
+        assert!(!out.status.success(), "{action}");
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert!(why.contains("not there for Codex yet"), "{why}");
+    }
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 0);
+}
+
+/// What the agent is told at a message of this turn.
+fn told_at_a_message(ledger: &Path, turn: &str) -> String {
+    let input = hook_input(
+        "UserPromptSubmit",
+        Path::new("/srv/hidden"),
+        json!({ "turn_id": turn }),
+    );
+    // Nothing is asked of `listen` for what Codex is told.
+    let (out, said) = hook(ledger, "0", &input.to_string());
+    assert_eq!(said, "");
+    let answer: Value = serde_json::from_str(&out).unwrap();
+    let of_hook = &answer["hookSpecificOutput"];
+    assert_eq!(of_hook["hookEventName"], "UserPromptSubmit", "{answer}");
+    of_hook["additionalContext"].as_str().unwrap().to_string()
+}
+
+/// The accounts are told by their names alone once what belongs to them is past the bytes Codex
+/// takes, though it is within that number of characters.
+#[test]
+fn what_codex_is_told_is_shortened_to_the_bytes_it_takes() {
+    let place = place("long");
+    let ledger = place.join("ledger.jsonl");
+    fs::write(&ledger, "").unwrap();
+    run(&ledger, &["chart", "new", "mine"]);
+    let described = "é".repeat(100);
+    let add = |number: usize| {
+        let name = format!("{number:010}");
+        run(
+            &ledger,
+            &["chart", "add", &name, "--description", &described],
+        );
+        name
+    };
+
+    let first = add(0);
+    assert!(told_at_a_message(&ledger, "t1").contains(&format!("{first} (é")));
+    let accounts = LIMIT / described.len() + 5;
+    for number in 1..accounts {
+        add(number);
+    }
+    // More bytes than are taken, and far fewer characters.
+    assert!(accounts * described.len() > LIMIT);
+    assert!(accounts * (described.chars().count() + 20) < LIMIT * 4 / 5);
+    let told = told_at_a_message(&ledger, "t1");
+    assert!(told.contains(&first) && !told.contains('é'), "{told}");
+    assert!(told.len() <= LIMIT, "{}", told.len());
+}
+
+#[test]
+fn a_prompt_before_that_has_no_account_is_named_at_the_next_one() {
+    let place = place("before");
+    let records = place.join("records");
+    // The prompts of the last day are looked at: a time yet to come is one of them whenever this runs.
+    let lines: Vec<String> = main_record()
+        .iter()
+        .map(|line| line.replace("2030-01-02T", "2200-01-02T"))
+        .collect();
+    write(&records, "sessions", &name(SESSION), &lines);
+    let ledger = place.join("ledger.jsonl");
+    import(&ledger, &records);
+    let told = told_at_a_message(&ledger, "t2");
+    assert!(
+        told.contains("--prompt t1 --by agent --account ACCOUNT"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_hook_of_a_place_that_cannot_be_read_is_said_and_counted_by_listen() {
+    let place = place("hooks_unread");
+    let (ledger, codex) = (place.join("ledger.jsonl"), place.join("codex"));
+    let mut listen = program(&ledger, &["listen", "--port", "0"])
+        .env("CODEX_HOME", &codex)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(listen.stdout.take().unwrap());
+    let err = BufReader::new(listen.stderr.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let port = first.trim().rsplit(':').next().unwrap().to_string();
+    let listening = Listening(listen, port);
+    let (to, from) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in err.lines().map_while(Result::ok) {
+            if to.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    // With no id of the tool call.
+    let input = hook_input("PreToolUse", &place.join("command-that-was-run"), json!({}));
+    let (out, said) = hook(&ledger, &listening.1, &input.to_string());
+    assert_eq!(out, "");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(said.contains("`tool_use_id`"), "{said}");
+    assert!(!said.contains("did not answer"), "{said}");
+    loop {
+        let line = from.recv_timeout(Duration::from_secs(30)).unwrap();
+        if line.contains("a hook of a place could not be read") {
+            break;
+        }
+    }
 }

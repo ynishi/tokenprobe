@@ -26,7 +26,7 @@ use tokenprobe_core::domain::words::{
     AgentId, AgentKey, NotAWord, PromptId, SessionId, ToolCallId,
 };
 
-use crate::adapters::claude_code::settings::wanted::{event, label_tool};
+use crate::adapters::claude_code::settings::wanted::event;
 
 /// The most characters of context Claude Code takes from a hook as it is.
 pub const LIMIT: usize = 10_000;
@@ -117,8 +117,8 @@ pub enum Within {
 }
 
 impl Input {
-    /// Reads the input of a hook.
-    pub fn read(text: &str) -> Result<Input, NotAnInput> {
+    /// Reads the input of a hook. `label` is the name Claude Code gives the tool `label`.
+    pub fn read(text: &str, label: &str) -> Result<Input, NotAnInput> {
         let written: Written = serde_json::from_str(text).map_err(|_| NotAnInput)?;
         let mut ids = Ids(Vec::new());
         let session = ids.id("session_id", written.session_id.as_deref(), SessionId::new);
@@ -130,7 +130,7 @@ impl Input {
             event::STOP => Happened::Stop {
                 held_before: written.stop_hook_active,
             },
-            event::TOOL if written.tool_name == Some(label_tool()) => {
+            event::TOOL if written.tool_name.as_deref() == Some(label) => {
                 let named = written.tool_input;
                 Happened::Labelled(Labelled {
                     tool_call: ids.id(
@@ -295,7 +295,7 @@ mod tests {
     use serde_json::json;
 
     fn read(input: Value) -> Input {
-        Input::read(&input.to_string()).expect("an input")
+        Input::read(&input.to_string(), "mcp__tokenprobe__label").expect("an input")
     }
 
     #[test]
@@ -381,7 +381,8 @@ mod tests {
 
     #[test]
     fn an_input_that_is_none_is_not_quoted() {
-        let refused = Input::read(r#"{"secret":1}"#).expect_err("no input");
+        let refused =
+            Input::read(r#"{"secret":1}"#, "mcp__tokenprobe__label").expect_err("no input");
         assert_eq!(refused.to_string(), "the input is not that of a hook");
     }
 
