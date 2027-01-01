@@ -53,9 +53,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::adapters::{
-    self, Answer, Happened, Hooked, Input, Labelled, On, ToAgent, ToListen, Within,
+use crate::adapters::shared::hook::{
+    Answer, Happened, Input, Labelled, On, ToAgent, ToListen, Within,
 };
+use crate::adapters::{self, Hooked};
 use crate::labelling::{Labelling, Work};
 use crate::store::Store;
 use tokenprobe_core::app::{intake, label, rows};
@@ -130,8 +131,10 @@ fn hooked(
         port,
         agent,
     };
-    let (variable, set) = adapters::ATTENDED;
-    let attended = attended(std::env::var_os(variable).as_deref(), set);
+    // Of an agent that does not say whether a person is there, none is taken to be.
+    let attended = agent
+        .attended()
+        .is_some_and(|(variable, set)| attended(std::env::var_os(variable).as_deref(), set));
     if let Some(answer) = agent.written(&hook.answer(&input, attended))? {
         writeln!(to, "{answer}")?;
     }

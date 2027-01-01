@@ -122,3 +122,49 @@ fn wanted(ledger: &Path, port: u16) -> Result<Wanted, Box<dyn Error>> {
     };
     Ok(Wanted::of(given, &listen::endpoint(port), port))
 }
+
+#[cfg(test)]
+mod tests {
+    use tokenprobe_core::domain::words::{AgentId, PromptId};
+
+    use super::*;
+    use crate::labelling::Work;
+
+    #[test]
+    fn what_the_agent_is_told_to_run_is_what_it_may_run() {
+        let (prompt, agent) = (
+            PromptId::new("p 1").expect("an id"),
+            AgentId::new("a1").expect("an id"),
+        );
+        for ledger in ["/srv/ledger.jsonl", "/srv/it's here/ledger.jsonl"] {
+            let labelling = Labelling::of(Path::new("/opt/bin/tokenprobe"), Path::new(ledger));
+            let labelling = labelling.expect("texts");
+            let given = Given {
+                name: SERVER,
+                tool: LABEL,
+                server: labelling.server(),
+                line: labelling.line().to_string(),
+                command: labelling.command(),
+            };
+            let wanted = Wanted::of(given, "http://localhost:1", 1);
+            let [tool, command] = wanted.permissions.as_slice() else {
+                panic!("two rules")
+            };
+            assert_eq!(tool, "mcp__tokenprobe__label");
+            let allowed = command
+                .strip_prefix("Bash(")
+                .and_then(|rule| rule.strip_suffix(":*)"));
+            let allowed = allowed.expect("a rule for the beginning of a command");
+            for (work, on) in [
+                (Work::Prompt(&prompt), "--prompt 'p 1'"),
+                (Work::Agent(&agent), "--agent a1"),
+            ] {
+                let told = labelling.label_command(work);
+                let rest = told
+                    .strip_prefix(allowed)
+                    .expect("it begins as the rule does");
+                assert_eq!(rest, format!(" {on} --by agent --record --account"));
+            }
+        }
+    }
+}

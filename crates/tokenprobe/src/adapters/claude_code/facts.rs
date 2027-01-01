@@ -22,64 +22,7 @@ use tokenprobe_core::domain::words::{
 };
 
 use crate::adapters::claude_code::provider::names_no_type;
-use crate::adapters::wire::unread;
-
-/// Values that were there and could not be used, by kind. What held one was read all the same,
-/// without it: its tokens are kept.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Unused {
-    /// The types of subagents, as their calls name them.
-    pub agent_names: u64,
-    /// The ids of subagents that a workflow started, as their records are named for them.
-    pub agent_ids: u64,
-    /// The addressees of messages to subagents.
-    pub addressees: u64,
-    /// Reported costs.
-    pub costs: u64,
-    /// What calls were for, as their events state it.
-    pub purposes: u64,
-    /// The ways from calls to their prompts, one for each call: a member of a record that only leads
-    /// to the prompt, or the prompt id of an event.
-    pub ways: u64,
-    /// Commits a record says a tool call made, in a form that cannot be used.
-    pub commits: u64,
-    /// Names of branches, worktrees and repositories that are no word, and members for them of
-    /// another type.
-    pub sites: u64,
-    /// Names of skills that are no word, and members for them of another type: of a response, and of
-    /// a tool call that loads one.
-    pub skills: u64,
-}
-
-impl Unused {
-    /// Adds the counts of `other`.
-    pub fn add(&mut self, other: Unused) {
-        let Unused {
-            agent_names,
-            agent_ids,
-            addressees,
-            costs,
-            purposes,
-            ways,
-            commits,
-            sites,
-            skills,
-        } = other;
-        for (count, more) in [
-            (&mut self.agent_names, agent_names),
-            (&mut self.agent_ids, agent_ids),
-            (&mut self.addressees, addressees),
-            (&mut self.costs, costs),
-            (&mut self.purposes, purposes),
-            (&mut self.ways, ways),
-            (&mut self.commits, commits),
-            (&mut self.sites, sites),
-            (&mut self.skills, skills),
-        ] {
-            *count = count.saturating_add(more);
-        }
-    }
-}
+use crate::adapters::shared::unread::{self, UnreadBefore};
 
 /// Adds one to a count that is as long as an input at most.
 pub(crate) fn count(count: &mut u64) {
@@ -164,30 +107,6 @@ impl Telling {
             // A record and an event say nothing of what was looked at.
             seen: BTreeSet::new(),
         }
-    }
-}
-
-/// The inputs that could not be read before, by their sizes: only one of the same size is asked for its
-/// digest, so that reading a long record costs no digest of each line.
-#[derive(Debug, Clone, Default)]
-pub struct UnreadBefore(BTreeMap<u64, BTreeSet<Digest>>);
-
-impl UnreadBefore {
-    /// Those of these inputs.
-    pub fn of(unread: &[Unread]) -> UnreadBefore {
-        let mut sizes: BTreeMap<u64, BTreeSet<Digest>> = BTreeMap::new();
-        for one in unread {
-            let of_size = sizes.entry(one.size).or_default();
-            of_size.insert(one.digest.clone());
-        }
-        UnreadBefore(sizes)
-    }
-
-    /// The digest of these bytes, when they are one of them.
-    fn is_among(&self, bytes: &[u8]) -> Option<Digest> {
-        let of_size = self.0.get(&unread::size_of(bytes))?;
-        let digest = unread::digest_of(bytes).ok()?;
-        of_size.contains(&digest).then_some(digest)
     }
 }
 

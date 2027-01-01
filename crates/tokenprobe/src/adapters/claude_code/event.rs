@@ -48,7 +48,6 @@
 //! body, and look for that digest. Its reason says which key to look at.
 
 use serde_json::value::RawValue;
-use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{CacheWriteSplit, Path, Run, Source, Statement, Tokens};
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{
@@ -56,7 +55,8 @@ use tokenprobe_core::domain::words::{
     ToolCallId,
 };
 
-use crate::adapters::claude_code::facts::{Telling, Unused, agent_name, count};
+use crate::adapters::claude_code::facts::{Telling, agent_name, count};
+use crate::adapters::shared::read::{Decoded, Unused};
 use crate::adapters::wire::otlp::Key as _;
 use crate::adapters::wire::otlp::{
     self, Attributes, Encoding, Resource, UNSCANNABLE, keys, missing, no_word, time_of, twice,
@@ -66,19 +66,6 @@ use crate::adapters::wire::otlp::{
 const CALL_EVENT: &str = "api_request";
 /// The kind of record that is the result of one tool call.
 const TOOL_RESULT_EVENT: &str = "tool_result";
-
-/// What a body told.
-#[derive(Debug)]
-pub struct Decoded {
-    /// For the use case that takes it in.
-    pub told: Told,
-    /// The values that could not be used. What held one is told without it.
-    pub unused: Unused,
-    /// Records of the kind that carries a call, without what identifies it.
-    pub without_id: u64,
-    /// Tool results that did not name both a tool call and the call that asked for it.
-    pub untied: u64,
-}
 
 // ---- the keys that are read ----------------------------------------------
 

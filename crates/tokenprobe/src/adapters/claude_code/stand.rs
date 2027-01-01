@@ -6,32 +6,24 @@
 //! Stop ─────────> session, the subagent it names, else the prompt, cwd
 //! SubagentStop ─> session, subagent, cwd
 //! another hook ─> nothing
-//! Noticed + the branch of its directory + Repos ─> Sighting: names alone
 //! ```
 //!
 //! Of the input the name of the event, the ids of the session, the prompt, the subagent and the tool
 //! call, and the directory are read: no prompt, no command, nothing a tool was given or gave and no
-//! answer is made a value. The directory goes no further than [`Noticed`].
+//! answer is made a value. The directory goes no further than [`Noticed`], which tells the names of
+//! it.
 //!
-//! What always holds:
-//!
-//! - What a subagent did is never taken for the prompt of the session: with an id of a subagent that
-//!   is no word, the run is not known.
-//! - A name of a worktree that is no word is left unsaid, and counted.
-
-use std::path::Path;
+//! What a subagent did is never taken for the prompt of the session: with an id of a subagent that is
+//! no word, the run is not known.
 
 use serde::Deserialize;
 use tokenprobe_core::domain::label::Placed;
-use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
-use tokenprobe_core::domain::words::{
-    AgentId, BranchName, NotAWord, PromptId, SessionId, ToolCallId, WorktreeName,
-};
+use tokenprobe_core::domain::seen::Look;
+use tokenprobe_core::domain::words::{AgentId, NotAWord, PromptId, SessionId, ToolCallId};
 
-use crate::adapters::claude_code::hook::NotAnInput;
-use crate::adapters::claude_code::record::{repo_of, worktree_in};
-use crate::adapters::claude_code::repos::{Dir, Repos};
 use crate::adapters::claude_code::settings::wanted::event;
+use crate::adapters::shared::hook::NotAnInput;
+use crate::adapters::shared::place::Noticed;
 use crate::adapters::wire::json::{Member, Obj};
 
 /// The path the hooks of a place are sent to.
@@ -47,13 +39,6 @@ struct Written {
     agent_id: Member<String>,
     tool_use_id: Member<String>,
     cwd: Member<String>,
-}
-
-/// What a hook noticed of a place. It holds a directory, so it is not written anywhere.
-pub struct Noticed {
-    session: SessionId,
-    look: Look,
-    cwd: String,
 }
 
 /// Reads the input of a hook. `None`: a hook that tells of no place.
@@ -90,50 +75,13 @@ fn within(written: &Written) -> Option<Placed> {
     }
 }
 
-impl Noticed {
-    /// What a hook noticed of a place, of whichever agent it is: the names of a directory are told
-    /// by one rule. Refused where the directory is not an absolute path.
-    pub fn at(session: SessionId, look: Look, cwd: String) -> Result<Noticed, NotAnInput> {
-        if Dir::absolute(&cwd).is_none() {
-            return Err(NotAnInput);
-        }
-        Ok(Noticed { session, look, cwd })
-    }
-
-    /// Where it was noticed, to ask the branch of.
-    pub fn directory(&self) -> &Path {
-        Path::new(&self.cwd)
-    }
-
-    /// What was seen, by names alone. `unused` counts a name of a worktree that is no word: it is left
-    /// unsaid.
-    pub fn sighting(self, branch: Say<BranchName>, repos: &Repos, unused: &mut u64) -> Sighting {
-        let worktree = match worktree_in(&self.cwd).map(|(name, _)| WorktreeName::new(name)) {
-            None => Say::Isnt,
-            Some(Ok(name)) => Say::Is(name),
-            Some(Err(_)) => {
-                *unused += 1;
-                Say::Unsaid
-            }
-        };
-        let repo = repo_of(&self.cwd, repos).cloned();
-        Sighting {
-            session: self.session,
-            look: self.look,
-            stand: Stand {
-                branch,
-                worktree,
-                repo,
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::shared::repos::{Dir, Repos};
     use serde_json::{Value, json};
-    use tokenprobe_core::domain::words::RepoName;
+    use tokenprobe_core::domain::seen::{Say, Sighting};
+    use tokenprobe_core::domain::words::{BranchName, RepoName, WorktreeName};
 
     /// A hook as it is sent, with members that are not read.
     fn hook(event: &str, more: Value) -> Value {

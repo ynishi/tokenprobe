@@ -36,10 +36,11 @@ use tokenprobe_core::domain::words::{AgentId, Moment, SessionId};
 
 pub use self::follow::{Following, ReadOn, Why, is_to_read};
 use self::lines::{Piece, next_piece};
-use crate::adapters::{
-    self, Agent, Follow, Kept, Read, RecordName, Recorded, Repos, RestsOn, SourceError,
-    UnreadBefore,
-};
+use crate::adapters::shared::found::{self, Follow, RecordName, RestsOn};
+use crate::adapters::shared::read::{Read, SourceError};
+use crate::adapters::shared::repos::Repos;
+use crate::adapters::shared::unread::UnreadBefore;
+use crate::adapters::{self, Agent, Kept, Recorded};
 
 /// Whose record it is. Ids and the name of its file alone.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -94,7 +95,7 @@ pub struct Looked {
 
 impl Looked {
     /// What an adapter found of the records of `agent`.
-    fn of_an_adapter(agent: Recorded, looked: adapters::Looked) -> Looked {
+    fn of_an_adapter(agent: Recorded, looked: found::Looked) -> Looked {
         let found = looked.found.into_iter().map(|record| {
             let (by, beside) = match &record.follow {
                 Follow::Run(rests) => (Follow::Run(()), Some(rests.number)),
@@ -221,7 +222,10 @@ pub fn read_file(
         match next_piece(&mut from, &mut held).map_err(failed)? {
             Piece::Line(line) => {
                 if reading.is_none() && Recorded::is_without_owner(path, line) {
-                    return Ok(Read::without_owner());
+                    return Ok(Read {
+                        beside: adapters::without_owner(1),
+                        ..Read::default()
+                    });
                 }
                 reading
                     .get_or_insert_with(|| Recorded::of_first_line(line).reading(path))

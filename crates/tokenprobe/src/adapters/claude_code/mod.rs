@@ -1,13 +1,14 @@
 //! What tokenprobe knows of Claude Code, and the only place that knows its words: the session
 //! records it writes, the events it sends, the hooks it runs and the settings it reads. What is read
-//! becomes values of the core, so nothing past this module sees a member of the provider's.
+//! becomes values of the core, or those the adapters share (`adapters::shared`), so nothing past this
+//! module sees a member of the provider's.
 //!
 //! ```text
 //! a session record ─> record ─┐
 //!                             ├─> facts ─> intake::Told ─> the use cases of the core
 //! a body of events ─> event ──┘
 //! the input of a hook ─> hook ─> what happened, by ids alone     what to answer ─> hook ─> JSON
-//! the input of a hook sent to `listen` ─> stand ─> where it ran, by names alone ─> intake::Told
+//! the input of a hook sent to `listen` ─> stand ─> where it ran ─> shared::place
 //! what is wanted ─> settings ─> the settings file, the MCP server
 //! ```
 //!
@@ -20,8 +21,6 @@
 //! | [`hook`] | the input and the answer of a hook |
 //! | [`stand`] | what a hook that is sent to `listen` says of a place |
 //! | [`settings`] | what is wanted in Claude Code, and the changing of it |
-//! | [`repos`] | which directory is which repository |
-//! | [`time`] | times as text |
 //!
 //! # What is read of a session record
 //!
@@ -70,7 +69,5 @@ pub mod facts;
 pub mod hook;
 pub mod provider;
 pub mod record;
-pub mod repos;
 pub mod settings;
 pub mod stand;
-pub mod time;

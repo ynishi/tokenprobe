@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::adapters::claude_code::repos::{self, BadRepos, Named, Repos};
+use crate::adapters::shared::repos::{self, BadRepos, Named, Repos};
 use crate::view::handed::{Handed, NoField};
 
 /// The destination that is meant when none is named.
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn the_repositories_are_checked_and_what_is_wrong_with_them_alone_stops_no_export() {
-        use crate::adapters::claude_code::repos::Dir;
+        use crate::adapters::shared::repos::Dir;
         let one = "[[repos]]\nrepo = \"acme/demo\"\npath = \"/work/demo\"\n";
         let repos = of(one).expect("settings").repos().expect("repositories");
         let held = repos.holding(&Dir::absolute("/work/demo/src").expect("a path"));

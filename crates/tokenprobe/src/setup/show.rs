@@ -6,8 +6,9 @@ use std::io::{self, Write};
 
 use crate::adapters::Agent;
 use crate::adapters::antigravity::settings as of_the_client;
-use crate::adapters::claude_code::settings::wanted::{Wanted, add, remove, typed};
+use crate::adapters::claude_code::settings::wanted::{Wanted, add, remove};
 use crate::adapters::codex::settings;
+use crate::adapters::shared::shell::typed;
 use serde_json::{Map, Value, json};
 
 use crate::labelling::{LABEL, Labelling, SERVER};

@@ -470,6 +470,22 @@ fn the_agent_is_not_held_twice_nor_when_no_person_is_there() {
     }
 }
 
+/// One agent alone says whether a person is there: the stop of another is not held, also where the
+/// variable of that one says that someone is.
+#[test]
+fn a_stop_of_another_agent_is_not_held() {
+    let ledger = ledger("unheld_others");
+    let of_codex = json!({ "hook_event_name": "Stop", "session_id": "session-a",
+        "turn_id": "p1", "cwd": "/srv/work/place" });
+    let of_antigravity = json!({ "hookEventName": "Stop", "conversationId": "session-a",
+        "rootConversationId": "session-a", "cwd": "/srv/work/place" });
+    for (agent, input) in [("codex", of_codex), ("antigravity", of_antigravity)] {
+        let args = ["hook", "--for", agent, "--port", &free_port()];
+        let out = ran(&ledger, &args, input.to_string().as_bytes(), Some("1"));
+        assert!(out.stdout.is_empty(), "{agent}: {out:?}");
+    }
+}
+
 #[test]
 fn the_accounts_are_those_of_the_chart_and_the_rules_in_use() {
     let ledger = ledger("accounts");

@@ -25,7 +25,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokenprobe_core::domain::words::{AgentId, Moment, SessionId};
 
-use super::placement::{EXTENSION, Named, SUBAGENTS, WORKFLOWS, meta_in, stem_of};
+use super::placement::{Named, SUBAGENTS, WORKFLOWS, meta_in, stem_of};
+use crate::adapters::shared::found::{Follow, Looked, Record, RestsOn};
+use crate::adapters::shared::read::EXTENSION;
 
 /// The directory of the records, in that of Claude Code.
 const PROJECTS: &str = "projects";
@@ -59,32 +61,13 @@ impl Beside {
     }
 }
 
-/// A record that is there. It holds a path, so it is not written anywhere.
-pub struct Record {
-    /// The session.
-    pub session: SessionId,
-    /// The subagent; none for the session itself.
-    pub agent: Option<AgentId>,
-    /// Its size, in bytes.
-    pub size: u64,
-    /// When it was written last.
-    pub modified: Moment,
-    /// What it rests on beside its lines.
-    pub beside: Beside,
-    /// Where it is.
-    pub path: PathBuf,
-}
-
-/// What was found, and why the rest could not be looked at. The reasons hold no path.
-#[derive(Default)]
-pub struct Looked {
-    /// The records, in the order of whose they are.
-    pub found: Vec<Record>,
-    /// Why a directory or a record could not be looked at.
-    pub refused: Vec<String>,
-    /// How many records of subagents a session has that are named for an id that cannot be used. They
-    /// are not read. A session that has none is not in it.
-    pub unusable: BTreeMap<SessionId, u64>,
+impl From<Beside> for RestsOn {
+    fn from(beside: Beside) -> RestsOn {
+        RestsOn {
+            number: beside.number(),
+            is_read_by: beside.is_what_lines_are_read_by(),
+        }
+    }
 }
 
 /// The records of a session and of its subagents, below the directory Claude Code keeps its settings
@@ -137,6 +120,8 @@ impl Look {
             found: self.found.into_values().collect(),
             refused: self.refused,
             unusable: self.unusable,
+            // The name of a record of Claude Code says whose it is.
+            without_owner: BTreeSet::new(),
         }
     }
 
@@ -255,9 +240,9 @@ impl Look {
             let found = Record {
                 session: session.clone(),
                 agent,
+                follow: Follow::Run(beside.into()),
                 size: attributes.len(),
                 modified,
-                beside,
                 path,
             };
             self.found.insert(of, found);

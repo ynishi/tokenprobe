@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::adapters::claude_code::time::time_text;
+use crate::adapters::shared::time::time_text;
 use crate::adapters::{agent_of, client_name};
 use serde::Serialize;
 use serde_json::{Value, json};

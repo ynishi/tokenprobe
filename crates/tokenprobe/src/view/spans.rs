@@ -28,7 +28,7 @@
 //! - Neither how long a call took nor when a tool call was made is known: a span starts and ends at
 //!   the time of its call, and a tool call is none.
 
-use crate::adapters::claude_code::time::time_text;
+use crate::adapters::shared::time::time_text;
 use crate::adapters::{client_name, provider_of};
 use serde::Serialize;
 use serde_json::{Value, json};

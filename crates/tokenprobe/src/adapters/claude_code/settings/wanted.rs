@@ -7,7 +7,7 @@
 //! the names and commands said outside, the endpoint ─> Wanted { env, hooks, permissions, the MCP server }
 //! a hook ─────────────────> group ─> as the settings hold it
 //! `<program> --ledger <path> label` ───> the permission to run it
-//! the MCP server ─────────> add, remove ─> the words of a command ─> typed ─> as a shell takes it
+//! the MCP server ─────────> add, remove ─> the words of a command ─> shared::shell ─> as typed
 //! what a hook does ───────> owner ─> another's | ours
 //! a hook runs a command (`tokenprobe hook`), or sends its input to `listen` (the place, ADR-180)
 //! ```
@@ -20,6 +20,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::adapters::claude_code::stand;
+use crate::adapters::shared::shell::is_plain;
 
 /// The name of the program.
 const PROGRAM: &str = "tokenprobe";
@@ -251,12 +252,6 @@ pub fn remove(name: &str) -> Vec<String> {
         .to_vec()
 }
 
-/// The words of a command as they are typed in a shell.
-pub fn typed(words: &[String]) -> String {
-    let words: Vec<String> = words.iter().map(|text| word(text)).collect();
-    words.join(" ")
-}
-
 /// Whose a hook is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -311,20 +306,8 @@ fn is_tokenprobe(program: &str) -> bool {
         .is_some_and(|name| name == PROGRAM)
 }
 
-fn is_plain(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c)
-}
-
-/// The text as one word of a shell.
-fn word(text: &str) -> String {
-    if !text.is_empty() && text.chars().all(is_plain) {
-        text.to_string()
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
-    }
-}
-
-/// The words of a command made of what [`word`] gives; none of any other command.
+/// The words of a command made of what [`typed`](crate::adapters::shared::shell::typed) gives; none
+/// of any other command.
 fn words(command: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut current: Option<String> = None;
@@ -353,6 +336,7 @@ fn words(command: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::shared::shell::typed;
 
     fn wanted(ledger: &str) -> Wanted {
         let program = "/opt/bin/tokenprobe";
