@@ -26,7 +26,7 @@ use tokenprobe_core::app;
 use tokenprobe_core::app::label::{AccountAsked, Labelled, Wanted};
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::chart::Account;
-use tokenprobe_core::domain::evidence::Strength;
+use tokenprobe_core::domain::evidence::Warrant;
 use tokenprobe_core::domain::label::Subject;
 use tokenprobe_core::domain::tag::{NotATag, Tag};
 use tokenprobe_core::domain::words::{
@@ -127,14 +127,14 @@ pub fn run(ledger: &Path, args: LabelArgs) -> Outcome<()> {
         tags,
         no_tags,
     };
-    let strength = if args.record {
-        Strength::Record
+    let warrant = if args.record {
+        Warrant::AtWork
     } else {
-        Strength::Estimate
+        Warrant::Afterwards
     };
     let by = word("--by", Writer::new(&args.by))?;
     let store = system::store(ledger);
-    let given = give(&store, &wanted, &by, strength)?;
+    let given = give(&store, &wanted, &by, warrant)?;
     writeln!(io::stdout(), "{}", said_of(given))?;
     if given.outweighed > 0 {
         // The label is kept: that no one reads this is no reason to fail.
@@ -157,7 +157,7 @@ pub fn give(
     store: &Store,
     wanted: &Wanted,
     by: &Writer,
-    strength: Strength,
+    warrant: Warrant,
 ) -> Result<Labelled, Box<dyn Error>> {
     let clock = SystemClock::started()?;
     let given = tried(|| {
@@ -165,7 +165,7 @@ pub fn give(
         app::label::give(
             wanted,
             by,
-            strength,
+            warrant,
             &clock,
             &store.charts(),
             &mut NewIds,

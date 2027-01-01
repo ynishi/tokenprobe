@@ -473,6 +473,8 @@ fn run_of(call: &Call, whole: &Whole) -> Option<RunKey> {
 #[cfg(test)]
 use super::call::{Answers, AskedOn, Notice, OnStrand, Path, Site, Source, Statement, Tokens};
 #[cfg(test)]
+use super::evidence::KnownBy;
+#[cfg(test)]
 use super::seen::{Look, Say, Sighting, Stand};
 #[cfg(test)]
 use super::strand::{Strand, Strands};
@@ -637,7 +639,7 @@ impl Records {
     /// A record names the tool call that started the subagent.
     #[no_contract = "made for tests"]
     pub(super) fn started(self, agent: &'static str, by: &'static str) -> Records {
-        self.starts(agent, |told| told.started_by(ToolCallId::known(by)))
+        self.starts(agent, |told| told.started_by(ToolCallId::known(by), KnownBy::SameId))
     }
 
     /// The session itself started the subagent in the prompt, as an event and the hook tell it.
@@ -710,7 +712,7 @@ impl Records {
     /// What is read of a hook names the tool call that started the subagent.
     #[no_contract = "made for tests"]
     pub(super) fn seems(self, agent: &'static str, by: &'static str) -> Records {
-        self.starts(agent, |told| told.seems_started_by(ToolCallId::known(by)))
+        self.starts(agent, |told| told.started_by(ToolCallId::known(by), KnownBy::OutOfText))
     }
 
     /// A hook tells that the tool call sent the subagent a message.

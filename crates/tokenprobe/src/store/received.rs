@@ -20,7 +20,8 @@
 //! - `events.db` is made by an append alone. Whoever else finds none has nothing to take in.
 //! - What an event holds that this program does not know (another kind, table, column or word) is not
 //!   taken in and counted. The checkpoint stays before the first such event, so none of it is removed
-//!   before a program that knows it took it in.
+//!   before a program that knows it took it in. A word of by what an id is known is the exception in
+//!   one thing: it is taken in, as an estimate, and counted as the others are.
 //! - The form of `events.db` is the one the event log gives a new database, and it stays that one for
 //!   as long as the name stays: an older program refuses a later form. A test holds it to its number.
 //! - A connection is closed by [`Received::close`], and by an append that finds another database in
@@ -554,8 +555,11 @@ impl Memory {
 
     /// What those of these facts tell that this program can read, and whether that is all of them.
     fn known_of(&self, facts: Vec<Fact>) -> Result<(Told, bool), Fault> {
+        // Such a word keeps nothing out, and is counted all the same: the event then stays, and a
+        // program that knows the word reads it again.
+        let all_words = !facts.iter().any(subagent::has_a_word_that_is_not_known);
         if let Some(told) = self.told(&facts)? {
-            return Ok((told, true));
+            return Ok((told, all_words));
         }
         // One of them has a word that is not known, such as a newer program's way to make a commit.
         let mut known = Vec::new();
@@ -617,6 +621,7 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokenprobe_core::domain::evidence::Strength;
 
     use super::*;
     use crate::store::fact::samples;
@@ -628,6 +633,26 @@ mod tests {
         let written = Event::told(vec![fact.clone()]).written().unwrap();
         let form = json!({"kind": "told", "data": {"facts": [fact]}});
         assert_eq!(Value::Object(written), form);
+    }
+
+    /// A newer program can know an id in another way. What it started is taken in as an estimate, and
+    /// the event is counted, so that it stays.
+    #[test]
+    fn a_word_of_how_an_id_is_known_that_is_not_known_is_an_estimate_and_counted() {
+        let memory = Memory::new().unwrap();
+        let fact = |known_by: Option<&str>| Fact::SeemsStartedBy {
+            session: "s".to_string(),
+            agent: "a".to_string(),
+            tool_call: "t".to_string(),
+            known_by: known_by.map(str::to_string),
+        };
+        for (known_by, known) in [(Some("carried_by_hand"), false), (None, true)] {
+            let (told, all_known) = memory.known_of(vec![fact(known_by)]).unwrap();
+            assert_eq!(all_known, known, "{known_by:?}");
+            let starter = told.subagents[0].starter();
+            let starter = starter.map(|(tool_call, sure)| (tool_call.as_str(), sure));
+            assert_eq!(starter, Ok(("t", Strength::Estimate)), "{known_by:?}");
+        }
     }
 
     /// What reads the tables names their columns itself. A column that it leaves out would be lost

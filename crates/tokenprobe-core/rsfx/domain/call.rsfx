@@ -132,7 +132,8 @@ pub enum How { New, Amended, CherryPicked }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Commit { pub hash: CommitHash, pub how: Option<How> }
 
-/// That a notice about a tool call began the prompt this call was made in.
+/// That a notice about a tool call began the prompt this call was made in. It takes an id that was
+/// taken out of a text alone: `route` says how sure what goes on from it is by that.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Notice { pub session: SessionId, pub prompt: PromptId, pub of: ToolCallId }
 

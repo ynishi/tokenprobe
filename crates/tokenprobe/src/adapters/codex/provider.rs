@@ -1,10 +1,12 @@
 //! What is known of Codex and is asked through the list of the agents.
 
 use serde_json::Value;
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::label::Placed;
 use tokenprobe_core::domain::words::{PromptId, SessionId};
 
 use super::run::run_of;
+use crate::adapters::shared::request::Requested;
 
 /// The name its calls and its tool calls are kept and written with.
 pub const CLIENT: &str = "codex";
@@ -15,6 +17,17 @@ pub const TOOL_CALL: &str = "callId";
 /// The member of `_meta` that names the session, the thread and the turn of a request. A request
 /// that lacks it is not one of Codex.
 pub const TURN_METADATA: &str = "x-codex-turn-metadata";
+
+/// What a request of Codex says of its tool call; none of another client. The id is the one its
+/// records have.
+pub fn requested(meta: &Value) -> Option<Requested<'_>> {
+    Some(Requested {
+        member: TOOL_CALL,
+        id: tool_call(meta)?,
+        within: made_in(meta),
+        known_by: KnownBy::SameId,
+    })
+}
 
 /// The id of the tool call in the `_meta` of a request of Codex, of whatever type it is.
 pub fn tool_call(meta: &Value) -> Option<&Value> {

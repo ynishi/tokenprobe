@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798808087637,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0f53953a4f0d77b3bb1a27431e54315315ebd991",
+      "hash": "sha256:c15ed423860a9d564730cb6a4af4db7f792c1e34fe7803befb24b3f5833e4d67",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9aa896996657"
+    },
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    },
+    {
+      "address": "8d120b40b7b937e08846878da66c16898bf3ccba",
+      "hash": "sha256:152b06d82d85385e5000ffbe9b23c8b4a3a2737409ecd9b425d7f640acbad0ee",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb053490f444"
+    },
+    {
+      "address": "1e36e7c79d7f5222c7c27bbdc79069f6e5ffd561",
+      "hash": "sha256:29a52dcb80adc359e1963609a9735463de419a2680c7188743ccd9b2ad712e66",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "49"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb0842400d0e"
+    }
+  ],
+  "id": "01a2d151-2d26-70bf-829c-d7eef8b2bd28",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #272. The maintainer agreed on 2027-01-01 that the core alone says how sure an id is, by one rule, and that an adapter says by what it knows it. Reviewed by an agent that did not write it, and its findings put right",
+  "revision": "264e161b6cf44e3e147ef9e5e1680f3c05c2e183",
+  "seen": "sha256:e948909e4e32d9341175eb1ec62fb0bbd3767007c04737d65cb7fe7f1ef79fed",
+  "seen_address": "98beacae316930d534c20ddda6ed0d586a6fa17e",
+  "subject": "01a2d0cd-a8b4-724c-b4b9-0dbb3a7ef25d",
+  "v": 1,
+  "verb": "approve"
+}

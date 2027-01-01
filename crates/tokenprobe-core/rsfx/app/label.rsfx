@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::domain::chart::Account;
-use crate::domain::evidence::{Evidence, Strength};
+use crate::domain::evidence::{Evidence, Warrant};
 use crate::domain::label::{estimates_an_account, holding_on, is_outweighed, Asked, Batch, Label, Placed, Slot, Subject};
 use crate::domain::ruling::offered as offered_of;
 use crate::domain::tag::Tag;
@@ -55,8 +55,8 @@ pub struct Labelled {
     pub outweighed: usize,
 }
 
-/// Gives every label asked for, or none.
-pub fn give(wanted: Wanted, by: Writer, strength: Strength) -> Result<Labelled, Stopped>
+/// Gives every label asked for, or none. How sure they are follows from what they rest on.
+pub fn give(wanted: Wanted, by: Writer, warrant: Warrant) -> Result<Labelled, Stopped>
     with Labelling
     ensures result.as_ref().map_or(true, |labelled| labelled.new + labelled.already > 0)
 {
@@ -69,7 +69,7 @@ pub fn give(wanted: Wanted, by: Writer, strength: Strength) -> Result<Labelled, 
     }
     asked.extend(tags.into_iter().map(Asked::Tag));
     asked.extend(no_tags.into_iter().map(Asked::NoTag));
-    let evidence = Evidence { by, at: Clock::now(), strength, corrects };
+    let evidence = Evidence { by, at: Clock::now(), warrant, corrects };
     let mut sets = LabelRepository::of(&on)?;
     // A label given with a tool call matters only where it can have taken what is given again, or
     // holds over an estimate.

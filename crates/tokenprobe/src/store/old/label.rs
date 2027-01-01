@@ -12,7 +12,7 @@ use tokenprobe_core::domain::words::{
 use super::dto::{LabelDto, SaysDto, StrengthDto, SubjectDto};
 use super::{Follow, Old, PassedBy};
 use crate::store::failed::Fault;
-use crate::store::label::put;
+use crate::store::label::{put, warrant_of};
 use crate::store::value::{tag, word};
 
 pub(crate) const LABEL: Old = Old {
@@ -50,13 +50,15 @@ fn label(dto: LabelDto) -> Result<Label, Fault> {
         SaysDto::Tag(text) => Says::Tag(tag(&text)?),
         SaysDto::NoTag(text) => Says::NoTag(tag(&text)?),
     };
+    let strength = match dto.strength {
+        StrengthDto::Record => Strength::Record,
+        StrengthDto::Estimate => Strength::Estimate,
+    };
     let evidence = Evidence {
         by: word(dto.by, Writer::kept)?,
         at: Moment::at(dto.at_unix_nanos),
-        strength: match dto.strength {
-            StrengthDto::Record => Strength::Record,
-            StrengthDto::Estimate => Strength::Estimate,
-        },
+        // No entry of that ledger says what a label rests on.
+        warrant: warrant_of(None, strength, &subject),
         // No entry of that ledger says it.
         corrects: false,
     };

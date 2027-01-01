@@ -10,7 +10,7 @@ use tokenprobe_core::app::intake::{self, Told};
 use tokenprobe_core::app::label::{self, Wanted};
 use tokenprobe_core::app::rows;
 use tokenprobe_core::domain::call::{AskedOn, Call, Client, OnStrand, Statement, Unasked};
-use tokenprobe_core::domain::evidence::Strength;
+use tokenprobe_core::domain::evidence::{KnownBy, Strength, Warrant};
 use tokenprobe_core::domain::label::Subject;
 use tokenprobe_core::domain::route::{Served, Stop, Way};
 use tokenprobe_core::domain::row::{CallRow, Desk, Row, Unwritten};
@@ -98,7 +98,7 @@ fn told() -> Told {
     asked_on(&mut unasked, "start", "q", "e1");
     asked_on(&mut unasked, "message", "q", "e1");
     let mut subagent = Subagent::named(key("q", "a"));
-    subagent.seems_started_by(tool("start"));
+    subagent.started_by(tool("start"), KnownBy::OutOfText);
     subagent.was_sent(tool("message"));
     Told {
         calls: vec![
@@ -303,6 +303,36 @@ fn held_before(store: &Store) -> Vec<String> {
     held
 }
 
+/// A word of a newer program of how the id of such a tool call is known stops no row, and a file of
+/// a program that kept none is read as it was: either way what is there is an estimate, and the
+/// rows are the same.
+#[test]
+fn a_ledger_that_does_not_say_how_an_id_is_known_gives_the_same_rows() {
+    let ledger = ledger("steps-unsaid");
+    let before = store(&ledger);
+    take_in(&before, told());
+    let of_rows = |store: &Store| {
+        let rows = written(store);
+        ["m1", "m2", "ca", "ca2"].map(|id| {
+            let row = row_of(&rows, id);
+            (row.served.clone(), row.started_by.clone())
+        })
+    };
+    let expected = of_rows(&before);
+    let db = Connection::open(before.path().join("subagent.db")).unwrap();
+    db.execute_batch("UPDATE seems_started_by SET known_by = 'carried_by_hand'")
+        .unwrap();
+    assert_eq!(of_rows(&store(&ledger)), expected);
+    db.execute_batch("ALTER TABLE seems_started_by DROP COLUMN known_by")
+        .unwrap();
+    let form: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "user_version", form - 1).unwrap();
+    drop(db);
+    assert_eq!(of_rows(&store(&ledger)), expected);
+}
+
 /// ADR-172: what is told by steps, and what only seems so, is in tables of its own, so a program
 /// that does not know them reads what it read before.
 #[test]
@@ -365,7 +395,7 @@ fn give(store: &Store, on: Subject) {
     label::give(
         wanted,
         me(),
-        Strength::Record,
+        Warrant::AtWork,
         &Noon,
         &store.charts(),
         &mut Counted(0),

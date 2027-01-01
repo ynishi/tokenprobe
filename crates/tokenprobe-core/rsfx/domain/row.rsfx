@@ -362,7 +362,7 @@ fn by_label(scope: &Scope, label: &Label, on: &Subject, way: Strength) -> Source
     Source {
         by: evidence.by.clone(),
         at: Some(evidence.at),
-        strength: evidence.strength.along(way),
+        strength: evidence.strength().along(way),
         ground: Ground::ByLabel {
             id: label.id(),
             at: evidence.at,
@@ -418,7 +418,7 @@ use super::call::{
 #[cfg(test)]
 use super::chart::{Carried, Change, Chart, Owner, Signed};
 #[cfg(test)]
-use super::evidence::Evidence;
+use super::evidence::{Evidence, Warrant};
 #[cfg(test)]
 use super::label::{Asked, LabelSet, Placed as PlacedIn};
 #[cfg(test)]
@@ -445,7 +445,11 @@ fn set_of(id: u8, subject: Subject, asked: Asked, placed: Option<PlacedIn>) -> L
 
 #[cfg(test)]
 fn evidence_at(at: u8, strength: Strength) -> Evidence {
-    Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at)), strength, corrects: false }
+    let warrant = match strength {
+        Strength::Record => Warrant::AtWork,
+        Strength::Estimate => Warrant::Afterwards,
+    };
+    Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at)), warrant, corrects: false }
 }
 
 /// The chart, the rules and the prices tokenprobe ships.

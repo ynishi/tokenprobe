@@ -13,6 +13,7 @@ use tokenprobe_core::domain::call::{
     Answers, CacheWriteSplit, Call, How, Notice, Path as Way, Ran, Run, Site, Source, Statement,
     Tokens, Unasked, Unread, WorkPlace,
 };
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Placed, Subject};
 use tokenprobe_core::domain::price::{Price, PriceTable, Priced, Rates, Sound};
@@ -556,12 +557,14 @@ fn what_sources_say_of_a_subagent_is_joined_and_two_that_differ_stay_two() {
         .take(vec![told(&|one| one.is_under(Parent::Main))])
         .unwrap();
     subagents
-        .take(vec![told(&|one| one.started_by(tool("t")))])
+        .take(vec![told(&|one| {
+            one.started_by(tool("t"), KnownBy::SameId)
+        })])
         .unwrap();
     let whole = told(&|one| {
         one.began_in(prompt("p"));
         one.is_under(Parent::Main);
-        one.started_by(tool("t"));
+        one.started_by(tool("t"), KnownBy::SameId);
     });
     assert_eq!(of(), [whole, bare]);
 
@@ -630,7 +633,7 @@ fn an_account_is_read_back_with_the_ids_it_was_given_by() {
 /// older program writes none, and no such column.
 #[test]
 fn an_estimate_and_a_correction_are_kept_for_what_they_are() {
-    use tokenprobe_core::domain::evidence::{Evidence, Strength};
+    use tokenprobe_core::domain::evidence::{Evidence, Warrant};
     use tokenprobe_core::domain::label::{Asked, Batch};
     use tokenprobe_core::domain::words::LabelId;
 
@@ -639,9 +642,9 @@ fn an_estimate_and_a_correction_are_kept_for_what_they_are() {
     let mut labels = store.labels();
     let subject = on(&[Subject::Prompt(prompt("p"))]);
     let given = chart(1).look().give(AccountId::of(3)).unwrap();
-    let mut give = |asked: Asked, id: u128, strength, corrects| {
+    let mut give = |asked: Asked, id: u128, warrant, corrects| {
         let evidence = Evidence {
-            strength,
+            warrant,
             corrects,
             ..evidence()
         };
@@ -652,7 +655,7 @@ fn an_estimate_and_a_correction_are_kept_for_what_they_are() {
         let held = set.holding().next().unwrap();
         (held.id(), held.evidence().corrects)
     };
-    let (record, estimate) = (Strength::Record, Strength::Estimate);
+    let (record, estimate) = (Warrant::AtWork, Warrant::Afterwards);
     let account = || Asked::Give(given);
     assert_eq!(give(account(), 1, record, false), (LabelId::of(1), false));
     let taken = give(Asked::TakeBack, 2, estimate, false);
@@ -664,6 +667,110 @@ fn an_estimate_and_a_correction_are_kept_for_what_they_are() {
     let count = "SELECT COUNT(*) FROM label WHERE corrects IS NULL";
     let without: i64 = db.query_row(count, [], |row| row.get(0)).unwrap();
     assert_eq!(without, 2);
+}
+
+/// What is kept of a label says by what it is known, and the strength beside it is what the rule
+/// makes of that: an older program reads it. Read again, the label follows what it rests on, also
+/// where another strength stands beside it; and one of a file from before that was kept is as sure
+/// as it was written.
+#[test]
+fn a_label_is_read_by_what_it_rests_on_and_else_by_the_strength_that_was_written() {
+    use tokenprobe_core::domain::evidence::{Evidence, Warrant};
+    use tokenprobe_core::domain::label::{Asked, Batch};
+    use tokenprobe_core::domain::words::LabelId;
+
+    let ledger = ledger("warrant");
+    let store = store(&ledger);
+    let mut labels = store.labels();
+    for (number, warrant) in (1..).zip(Warrant::all()) {
+        let subject = on(&[Subject::MadeWith(tool(warrant.word()))]);
+        let evidence = Evidence {
+            warrant,
+            ..evidence()
+        };
+        let sets = labels.of(&subject).unwrap();
+        let asked = [Asked::Tag(tag("#a"))];
+        let batch = Batch::give(sets, &asked, vec![LabelId::of(number)], &evidence);
+        assert_eq!(labels.add(batch.unwrap()).unwrap(), Written::Kept);
+    }
+    let held = |labels: &dyn LabelRepository| {
+        let all = labels.all().unwrap();
+        let mut held: Vec<(String, Warrant)> = all
+            .iter()
+            .flat_map(|set| set.holding())
+            .map(|label| (label.subject().id().to_string(), label.evidence().warrant))
+            .collect();
+        held.sort();
+        held
+    };
+    let db = rusqlite::Connection::open(store.path().join("label.db")).unwrap();
+    let mut read = db.prepare("SELECT warrant, strength FROM label").unwrap();
+    let written = read.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    });
+    for (warrant, strength) in written.unwrap().map(Result::unwrap) {
+        let warrant = Warrant::of_word(&warrant).unwrap();
+        assert_eq!(strength, warrant.strength().word(), "{warrant:?}");
+    }
+    drop(read);
+
+    // The strength beside it says otherwise: what it rests on is followed.
+    let kept = held(&labels);
+    db.execute_batch("UPDATE label SET strength = 'record'")
+        .unwrap();
+    assert_eq!(held(&labels), kept);
+
+    // A file of the steps an older program made has no such column.
+    db.execute_batch(
+        "UPDATE label SET strength = CASE warrant
+             WHEN 'at_work' THEN 'record' WHEN 'same_id' THEN 'record' ELSE 'estimate' END;
+         ALTER TABLE label DROP COLUMN warrant;",
+    )
+    .unwrap();
+    let form: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "user_version", form - 1).unwrap();
+    drop(db);
+    let reopened = crate::common::store(&ledger);
+    let found = held(&reopened.labels());
+    // Of one given with a tool call, which is all there is here.
+    let expected = [
+        ("afterwards", Warrant::ById(KnownBy::PutTogether)),
+        ("at_work", Warrant::ById(KnownBy::SameId)),
+        ("out_of_text", Warrant::ById(KnownBy::PutTogether)),
+        ("put_together", Warrant::ById(KnownBy::PutTogether)),
+        ("same_id", Warrant::ById(KnownBy::SameId)),
+    ];
+    assert_eq!(
+        found,
+        expected.map(|(id, warrant)| (id.to_string(), warrant))
+    );
+}
+
+/// A newer program can keep a word this one does not know of how the id of a tool call is known.
+/// The rows are not stopped by it: it is an estimate.
+#[test]
+fn what_is_known_in_a_word_that_is_not_known_is_an_estimate() {
+    use tokenprobe_core::domain::evidence::Strength;
+
+    let ledger = ledger("known_by");
+    let store = store(&ledger);
+    let mut one = Subagent::named(key("s", "a"));
+    one.started_by(tool("t"), KnownBy::PutTogether);
+    store.subagents().take(vec![one]).unwrap();
+    let db = rusqlite::Connection::open(store.path().join("subagent.db")).unwrap();
+    for word in ["'carried_by_hand'", "NULL"] {
+        db.execute_batch(&format!("UPDATE seems_started_by SET known_by = {word}"))
+            .unwrap();
+        let of = BTreeSet::from([session("s")]);
+        let read = crate::common::store(&ledger)
+            .subagents()
+            .of_sessions(&of)
+            .unwrap();
+        let starter = read[0].starter();
+        assert_eq!(starter, Ok((&tool("t"), Strength::Estimate)), "{word}");
+    }
 }
 
 #[test]
@@ -1066,7 +1173,7 @@ fn the_store_is_its_owners_alone() {
 /// Something of every kind a delivery can tell, each member with a value.
 fn everything() -> Told {
     let mut subagent = Subagent::named(key("s", "a"));
-    subagent.started_by(tool("t"));
+    subagent.started_by(tool("t"), KnownBy::SameId);
     subagent.is_under(Parent::Main);
     subagent.is_under(Parent::Agent(agent("b")));
     subagent.began_in(prompt("p"));

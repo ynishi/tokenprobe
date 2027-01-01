@@ -19,6 +19,8 @@ use super::chart::Givable;
 #[cfg(test)]
 use super::chart::{Change, Chart, Signed};
 use super::evidence::{Evidence, Strength};
+#[cfg(test)]
+use super::evidence::Warrant;
 use super::tag::Tag;
 use super::told::Told;
 use super::unkept::Unkept;
@@ -196,7 +198,7 @@ impl Says {
 impl Rank {
     /// Of a label of this slot that rests on this.
     fn of(slot: Slot, evidence: &Evidence) -> Rank {
-        let grade = match (&slot, evidence.strength) {
+        let grade = match (&slot, evidence.strength()) {
             (Slot::Account, Strength::Estimate) if !evidence.corrects => Grade::Estimated,
             (Slot::Account | Slot::Tag(_), Strength::Record | Strength::Estimate) => Grade::Stated,
         };
@@ -419,7 +421,7 @@ impl LabelSet {
         let same = |last: &Label| {
             last.says == says
                 && (takes_back
-                    || last.evidence.by == evidence.by && evidence.strength >= last.evidence.strength)
+                    || last.evidence.by == evidence.by && evidence.strength() >= last.evidence.strength())
         };
         let mut over = self.last.iter().filter(|(at, _)| at.slot == rank.slot && at.grade <= rank.grade);
         if over.any(|(at, last)| same(last) && !self.outdone.contains(at)) {
@@ -512,9 +514,9 @@ fn prop_the_order_of_the_labels_changes_nothing(given: Vec<(bool, u8, u8)>) -> b
             let tag = if what % 2 == 0 { a.clone() } else { b.clone() };
             let asked = if what % 3 == 0 { Asked::TakeBack } else { Asked::Tag(tag) };
             // What it says, when and how sure it is are read out of the two numbers apart.
-            let strength = if at / 4 % 3 == 0 { Strength::Record } else { Strength::Estimate };
+            let warrant = if at / 4 % 3 == 0 { Warrant::AtWork } else { Warrant::Afterwards };
             let corrects = at / 4 % 3 == 1;
-            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at % 4)), strength, corrects };
+            let evidence = Evidence { by: Writer::known("me"), at: Moment::at(i64::from(at % 4)), warrant, corrects };
             all.extend(set.give(LabelId::of(number as u128), asked, evidence));
         }
         (all, sets)
@@ -578,8 +580,13 @@ mod tests {
         }
     }
 
+    /// What a label that names its subject rests on when it is this sure.
     fn evidence(by: &'static str, strength: Strength) -> Evidence {
-        Evidence { by: Writer::known(by), at: Moment::at(0), strength, corrects: false }
+        let warrant = match strength {
+            Strength::Record => Warrant::AtWork,
+            Strength::Estimate => Warrant::Afterwards,
+        };
+        Evidence { by: Writer::known(by), at: Moment::at(0), warrant, corrects: false }
     }
 
     fn subject(session: &'static str) -> Subject {

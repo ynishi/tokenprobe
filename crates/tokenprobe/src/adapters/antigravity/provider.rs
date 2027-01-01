@@ -1,9 +1,11 @@
 //! What is known of the Antigravity CLI and is asked through the list of the agents.
 
 use serde_json::Value;
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::label::Placed;
 
 use super::run::{RunOf, run_of};
+use crate::adapters::shared::request::Requested;
 
 /// The name its calls and its tool calls are kept and written with.
 pub const CLIENT: &str = "antigravity";
@@ -31,6 +33,18 @@ pub const COVERS: &str = "Say what the work you are doing is for, when you start
                           covers the subagents you start while they are set too; else each calls it \
                           for itself, or you name its id in `agent`. Called by a subagent, it \
                           covers that subagent.";
+
+/// What a request of this client says of its tool call; none of another client. What stands for the
+/// tool call is in no document of the client: it is compared with what the trajectory and the step
+/// of an event are put together to.
+pub fn requested(meta: &Value) -> Option<Requested<'_>> {
+    Some(Requested {
+        member: TOOL_CALL,
+        id: tool_call(meta)?,
+        within: made_in(meta),
+        known_by: KnownBy::PutTogether,
+    })
+}
 
 /// What stands for the tool call in the `_meta` of a request of this client, of whatever type it is.
 pub fn tool_call(meta: &Value) -> Option<&Value> {

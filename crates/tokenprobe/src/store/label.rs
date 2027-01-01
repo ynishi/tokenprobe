@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params_from_iter};
-use tokenprobe_core::domain::evidence::{Evidence, Strength};
+use tokenprobe_core::domain::evidence::{Evidence, KnownBy, Strength, Warrant};
 use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Says, Subject};
 use tokenprobe_core::domain::unkept::Unkept;
 use tokenprobe_core::domain::words::{
@@ -117,7 +117,7 @@ impl LabelRepository for LabelStore {
 }
 
 const COLUMNS: &str = "id, subject_kind, subject, says, tag, chart, version, account, writer, \
-                       at_unix_nanos, strength, replaces, corrects";
+                       at_unix_nanos, strength, replaces, corrects, warrant";
 
 /// The tool calls that gave a label at a moment or later and that nothing places. The index is named,
 /// so that no other way through the labels is ever taken: this one passes by what came before.
@@ -190,7 +190,7 @@ pub(crate) fn put(db: &Connection, label: &Label) -> Result<(), Fault> {
     let evidence = label.evidence();
     let mut add = db.prepare_cached(&format!(
         "INSERT INTO label ({COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
     ))?;
     add.execute(params_from_iter([
         bytes(label.id().number()),
@@ -203,15 +203,48 @@ pub(crate) fn put(db: &Connection, label: &Label) -> Result<(), Fault> {
         of(given.map(|at| at.account.number())),
         text(&evidence.by),
         Value::Integer(evidence.at.nanos()),
-        text(evidence.strength.word()),
+        // The answer of the rule as it is now, which an older program reads.
+        text(evidence.strength().word()),
         of(label.replaces().map(LabelId::number)),
         if evidence.corrects {
             Value::Integer(1)
         } else {
             Value::Null
         },
+        text(evidence.warrant.word()),
     ]))?;
     Ok(())
+}
+
+/// What a label rests on: what was kept of it, which the strength is worked out from. Where nothing
+/// was, as an older program kept none, or in a word of a newer one, it is what a label of this
+/// strength on this subject rested on when it was given, so that it is as sure as it was written.
+/// Of the labels given with a tool call, which the MCP tool alone makes, the estimates were all of
+/// an id that was put together.
+pub(crate) fn warrant_of(word: Option<&str>, strength: Strength, subject: &Subject) -> Warrant {
+    if let Some(warrant) = word.and_then(Warrant::of_word) {
+        return warrant;
+    }
+    match (subject, strength) {
+        (Subject::MadeWith(_), Strength::Record) => Warrant::ById(KnownBy::SameId),
+        (Subject::MadeWith(_), Strength::Estimate) => Warrant::ById(KnownBy::PutTogether),
+        (
+            Subject::Call(_)
+            | Subject::ToolCall(_)
+            | Subject::Agent(_)
+            | Subject::Prompt(_)
+            | Subject::Session(_),
+            Strength::Record,
+        ) => Warrant::AtWork,
+        (
+            Subject::Call(_)
+            | Subject::ToolCall(_)
+            | Subject::Agent(_)
+            | Subject::Prompt(_)
+            | Subject::Session(_),
+            Strength::Estimate,
+        ) => Warrant::Afterwards,
+    }
 }
 
 /// The label of a row with [`COLUMNS`].
@@ -232,10 +265,12 @@ fn label(row: &Row) -> Result<Label, Fault> {
         other => return Err(no("label")(&other)),
     };
     let strength = text_in("strength")?;
+    let strength = Strength::of_word(&strength).ok_or_else(|| no("strength")(&strength))?;
+    let warrant = row.get::<_, Option<String>>("warrant")?;
     let evidence = Evidence {
         by: word(text_in("writer")?, Writer::kept)?,
         at: Moment::at(row.get("at_unix_nanos")?),
-        strength: Strength::of_word(&strength).ok_or_else(|| no("strength")(&strength))?,
+        warrant: warrant_of(warrant.as_deref(), strength, &subject),
         corrects: row.get::<_, Option<bool>>("corrects")?.unwrap_or(false),
     };
     let replaces = row.get::<_, Option<Id>>("replaces")?;
@@ -267,7 +302,7 @@ mod tests {
             let evidence = Evidence {
                 by: Writer::new("me").unwrap(),
                 at: Moment::at(if number == before { 9 } else { 1 }),
-                strength: Strength::Record,
+                warrant: Warrant::AtWork,
                 corrects: false,
             };
             let says = Says::Tag(tag("#a").unwrap());
@@ -286,5 +321,31 @@ mod tests {
     #[test]
     fn the_labels_of_tool_calls_that_came_before_cost_a_label_nothing() {
         assert_eq!(steps(1), steps(500));
+    }
+
+    #[test]
+    fn a_label_rests_on_what_was_kept_and_else_on_what_keeps_its_strength() {
+        let tool_call = Subject::MadeWith(ToolCallId::new("t").unwrap());
+        let session =
+            Subject::Session(tokenprobe_core::domain::words::SessionId::new("s").unwrap());
+        for (subject, strength, warrant) in [
+            (&tool_call, Strength::Record, Warrant::ById(KnownBy::SameId)),
+            (
+                &tool_call,
+                Strength::Estimate,
+                Warrant::ById(KnownBy::PutTogether),
+            ),
+            (&session, Strength::Record, Warrant::AtWork),
+            (&session, Strength::Estimate, Warrant::Afterwards),
+        ] {
+            for word in [None, Some("seen_by_a_newer_program")] {
+                let found = warrant_of(word, strength, subject);
+                assert_eq!(found, warrant, "{subject:?} {strength:?} {word:?}");
+                assert_eq!(found.strength(), strength);
+            }
+        }
+        // A word that is kept holds, whatever strength stands beside it.
+        let found = warrant_of(Some("out_of_text"), Strength::Record, &session);
+        assert_eq!(found, Warrant::ById(KnownBy::OutOfText));
     }
 }

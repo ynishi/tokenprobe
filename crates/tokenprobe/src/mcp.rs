@@ -41,7 +41,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokenprobe_core::app;
 use tokenprobe_core::app::label::{AccountAsked, Wanted};
-use tokenprobe_core::domain::evidence::Strength;
+use tokenprobe_core::domain::evidence::Warrant;
 use tokenprobe_core::domain::label::Subject;
 use tokenprobe_core::domain::words::{AccountName, AgentId, ToolCallId, Writer};
 
@@ -245,7 +245,7 @@ fn label(
 ) -> Result<String, Box<dyn Error>> {
     let mut within = None;
     // A subagent that is named rests on nothing of the request.
-    let mut strength = Strength::Record;
+    let mut warrant = Warrant::AtWork;
     let subject = match (&arguments.agent, tool_call) {
         (Some(agent), _) => {
             Subject::Agent(AgentId::new(agent).map_err(|error| format!("agent: {error}"))?)
@@ -256,10 +256,10 @@ fn label(
                 member,
                 id,
                 within: said,
-                strength: held,
+                known_by,
             }),
         ) => {
-            strength = held;
+            warrant = Warrant::ById(known_by);
             let id = id
                 .as_str()
                 .ok_or_else(|| format!("{member}: the id of this tool call is not a text"))?;
@@ -289,7 +289,7 @@ fn label(
             Some(name) => AccountAsked::Name(name),
             None => AccountAsked::Nothing,
         },
-        // The agent labels while it works: what it says is a record, and the later one holds.
+        // The agent labels while it works: the later one holds.
         corrects: false,
         tags: given,
         no_tags: taken,
@@ -300,7 +300,7 @@ fn label(
     if let Some((tool_call, placed)) = within {
         app::label::placed(tool_call, placed, &mut store.labels())?;
     }
-    Ok(said_of(give(&store, &wanted, &by, strength)?))
+    Ok(said_of(give(&store, &wanted, &by, warrant)?))
 }
 
 #[cfg(test)]

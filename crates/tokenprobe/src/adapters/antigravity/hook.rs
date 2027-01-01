@@ -26,6 +26,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::seen::Look;
 use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{AgentId, AgentKey, SessionId, ToolCallId};
@@ -266,7 +267,8 @@ impl Tie {
         let tool_call = ToolCallId::new(&tool_call).map_err(|_| NotAnInput)?;
         let mut subagent = Subagent::named(key);
         if starts {
-            subagent.seems_started_by(tool_call);
+            // The id of the subagent was taken out of a text, the result of the tool.
+            subagent.started_by(tool_call, KnownBy::OutOfText);
         } else {
             subagent.was_sent(tool_call);
         }

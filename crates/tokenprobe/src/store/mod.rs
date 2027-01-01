@@ -141,6 +141,7 @@ static LABEL: Kind = Kind {
         OLD,
         include_str!("../../migrations/label/0001.sql"),
         include_str!("../../migrations/label/0002.sql"),
+        include_str!("../../migrations/label/0003.sql"),
     ],
     old: old::LABEL,
     loss: Loss {
@@ -175,6 +176,7 @@ static SUBAGENT: Kind = Kind {
         include_str!("../../migrations/subagent/0001.sql"),
         include_str!("../../migrations/subagent/0002.sql"),
         include_str!("../../migrations/subagent/0003.sql"),
+        include_str!("../../migrations/subagent/0004.sql"),
     ],
     old: old::SUBAGENT,
     loss: Loss {
