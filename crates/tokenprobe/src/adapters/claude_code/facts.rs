@@ -14,15 +14,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use sha2::{Digest as _, Sha256};
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{Call, Path, Unasked, Unread};
 use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{
-    AgentKey, AgentName, CallId, Digest, MOST_BYTES, Moment, NotAWord, Reason, ToolCallId,
+    AgentKey, AgentName, CallId, Digest, Moment, NotAWord, ToolCallId,
 };
 
 use crate::adapters::claude_code::provider::names_no_type;
+use crate::adapters::wire::unread;
 
 /// Values that were there and could not be used, by kind. What held one was read all the same,
 /// without it: its tokens are kept.
@@ -143,17 +143,7 @@ impl Telling {
     /// An input that cannot be read, met at `at`: the digest and the size of its bytes, and why. The
     /// reason never quotes it.
     pub(crate) fn unread(&mut self, bytes: &[u8], why: &str, at: Moment) {
-        // A digest is a word, and so is every reason the readers give.
-        let (Ok(digest), Ok(why)) = (digest_of(bytes), Reason::new(shortened(why))) else {
-            return;
-        };
-        self.unread.push(Unread {
-            digest,
-            size: size_of(bytes),
-            path: self.path,
-            why,
-            at,
-        });
+        self.unread.extend(unread::input(bytes, why, self.path, at));
     }
 
     /// An input that was read. When it is one of those that could not be read before, that is told.
@@ -166,6 +156,8 @@ impl Telling {
         Told {
             calls: self.calls.into_values().collect(),
             unasked: self.unasked,
+            // Each call and event of this client says its run.
+            strands: Vec::new(),
             subagents: self.subagents.into_values().collect(),
             unread: self.unread,
             read_since: self.read_since,
@@ -193,32 +185,10 @@ impl UnreadBefore {
 
     /// The digest of these bytes, when they are one of them.
     fn is_among(&self, bytes: &[u8]) -> Option<Digest> {
-        let of_size = self.0.get(&size_of(bytes))?;
-        let digest = digest_of(bytes).ok()?;
+        let of_size = self.0.get(&unread::size_of(bytes))?;
+        let digest = unread::digest_of(bytes).ok()?;
         of_size.contains(&digest).then_some(digest)
     }
-}
-
-/// The name an input that cannot be read is kept by.
-fn digest_of(bytes: &[u8]) -> Result<Digest, NotAWord> {
-    let digest: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Digest::new(&digest)
-}
-
-fn size_of(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
-}
-
-/// The start of a text that is no longer than a word may be.
-fn shortened(text: &str) -> &str {
-    let mut end = text.len().min(MOST_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 /// The type of a subagent, as an event or a meta file gives it: none when that says nothing, and an
@@ -231,19 +201,10 @@ pub(crate) fn agent_name(text: &str) -> Result<Option<AgentName>, NotAWord> {
     }
 }
 
-/// Why a text is no word, to follow the name of the member that holds it.
-pub(crate) fn no_word(why: NotAWord) -> &'static str {
-    match why {
-        NotAWord::Empty => "it is empty",
-        NotAWord::TooLong => "it is longer than a word may be",
-        NotAWord::Control => "it holds a control character",
-        NotAWord::Padded => "it has space before or after it",
-        NotAWord::NotAHash => "it is no hash of a commit",
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use tokenprobe_core::domain::words::MOST_BYTES;
+
     use super::*;
 
     #[test]

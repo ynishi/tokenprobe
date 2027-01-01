@@ -314,6 +314,7 @@ fn made(ledger: &Path, call: &str, in_prompt: &str, hours: i64) {
             vec![made],
             unasked,
             Vec::new(),
+            Vec::new(),
             BTreeSet::new(),
             BTreeSet::new(),
         )

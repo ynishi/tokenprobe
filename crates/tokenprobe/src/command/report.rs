@@ -113,7 +113,8 @@ impl RowOutput for Counts {
                 let session = match &row.asked_by {
                     AskedBy::Call { whole, .. } => Some(&whole.session),
                     AskedBy::Run { asked, .. } => Some(&asked.session),
-                    AskedBy::Unknown => None,
+                    // The conversation it names can be that of a subagent: none is counted.
+                    AskedBy::Unplaced { .. } | AskedBy::Unknown => None,
                 };
                 self.sessions.extend(session.map(ToString::to_string));
                 return Ok(());

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokenprobe::adapters::claude_code::record::{SourceError, list};
 use tokenprobe::adapters::claude_code::repos::Repos;
-use tokenprobe::adapters::{Agent, Read, UnreadBefore};
+use tokenprobe::adapters::{Read, Recorded, UnreadBefore};
 use tokenprobe::records::read_file;
 use tokenprobe_core::domain::call::{Answers, Call, How, Run, Unread};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};

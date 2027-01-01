@@ -5,6 +5,7 @@ use std::error::Error;
 use std::io::{self, Write};
 
 use crate::adapters::Agent;
+use crate::adapters::antigravity::settings as of_the_client;
 use crate::adapters::claude_code::settings::wanted::{Wanted, add, remove, typed};
 use crate::adapters::codex::settings;
 use serde_json::{Map, Value, json};
@@ -102,6 +103,50 @@ pub fn of_codex(labelling: &Labelling, port: u16) -> Result<(), Box<dyn Error>> 
 # To undo it: take the hooks out of `hooks.json` and the lines out of `config.toml`, and run
 {}",
         typed(&settings::remove(SERVER))
+    )?;
+    Ok(())
+}
+
+/// Writes the settings of the Antigravity CLI. `endpoint` is where `listen` takes its events.
+pub fn of_antigravity(
+    labelling: &Labelling,
+    endpoint: &str,
+    port: u16,
+) -> Result<(), Box<dyn Error>> {
+    let mut out = io::stdout().lock();
+    let line = labelling.line();
+    writeln!(
+        out,
+        "# Nothing is changed by this: set it by hand. Set these in the shell that starts the
+# Antigravity CLI, so that it sends its events to this machine:"
+    )?;
+    for (name, value) in of_the_client::variables(endpoint) {
+        writeln!(out, "export {name}={value}")?;
+    }
+    writeln!(
+        out,
+        "
+# Leave this running, to receive them. What is sent while it does not run is lost:
+{line} listen --port {port}
+
+# Give the agent the tool it labels its work with:
+{}
+
+# So that it uses that tool without asking, add this to `permissions.allow` in the settings of the
+# Antigravity CLI. It is of the tool `{LABEL}` alone:
+{}
+
+# The events it sends hold the mail address and the account id of the user. `listen` does not read
+# them and keeps neither.
+#
+# The rows have no branch, worktree or repository for it yet, and its agent is not told to label
+# its work: it has the tool alone.
+#
+# To undo it: remove the variables and the line of `permissions.allow`, and run
+{}",
+        typed(&of_the_client::add(SERVER, &labelling.server())),
+        of_the_client::permission(SERVER, LABEL),
+        typed(&of_the_client::remove(SERVER))
     )?;
     Ok(())
 }

@@ -457,6 +457,7 @@ fn facts_of(told: &Told) -> Result<Vec<Value>, Fault> {
     let Told {
         calls,
         unasked,
+        strands,
         subagents,
         unread,
         // An import alone looks at what could not be read before, and takes in what it finds itself.
@@ -471,7 +472,7 @@ fn facts_of(told: &Told) -> Result<Vec<Value>, Fault> {
     for subagent in subagents {
         subagent::each_fact(subagent, &mut write)?;
     }
-    call::each_fact(calls, unasked, unread, &mut write)?;
+    call::each_fact(calls, unasked, strands, unread, &mut write)?;
     for one in seen {
         write(call::sighting_fact(one))?;
     }
@@ -492,6 +493,7 @@ fn batch_of(at: Position, events: Vec<Recorded>) -> Result<Batch, Fault> {
         let (told, all_known) = memory.known_of(facts)?;
         batch.told.calls.extend(told.calls);
         batch.told.unasked.join(told.unasked);
+        batch.told.strands.extend(told.strands);
         batch.told.subagents.extend(told.subagents);
         batch.told.unread.extend(told.unread);
         batch.told.seen.extend(told.seen);
@@ -603,6 +605,7 @@ impl Memory {
         Ok(Told {
             calls: call::read(&calls, ids.iter().map(String::as_str))?,
             unasked: call::read_beside(&calls)?,
+            strands: call::read_strands(&calls)?,
             subagents: subagent::read(&subagents, &sessions)?,
             unread: call::read_unread(&calls)?,
             seen: call::read_seen(&calls, looked_in.into_iter())?,

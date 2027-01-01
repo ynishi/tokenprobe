@@ -21,7 +21,7 @@ use tokenprobe_core::domain::words::ToolCallId;
 
 use super::line::Block;
 use super::walk::{Chain, Link, Start};
-use crate::adapters::claude_code::json::{Member, Obj};
+use crate::adapters::wire::json::{Member, Obj};
 
 /// The tool that loads a skill.
 const SKILL: &str = "Skill";

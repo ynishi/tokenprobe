@@ -57,9 +57,10 @@ pub struct Observed<'a> {
     pub purpose: Option<&'a Purpose>,
 }
 
-/// The run, as far as a rule asks: that a session itself is no subagent was observed.
+/// The run, as far as a rule asks: that a session itself is no subagent was observed. Of one that
+/// cannot be said, that was not.
 #[derive(Clone, Copy, Debug)]
-pub enum OfRun<'a> { Main, Agent(Option<&'a AgentName>) }
+pub enum OfRun<'a> { Main, Agent(Option<&'a AgentName>), Untold }
 
 /// A field a rule asked for and nothing told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,8 +114,11 @@ impl When {
     pub fn holds(&self, seen: &Observed<'_>) -> Holds
         ensures result != Holds::Yes || self.model.is_none() || seen.model == self.model.as_ref()
         ensures result != Holds::Yes || self.purpose.is_none() || seen.purpose == self.purpose.as_ref()
+        // A run that cannot be said is not taken for the session itself, nor for a subagent seen.
+        ensures !matches!(seen.run, OfRun::Untold) || self.agent.is_none() || result != Holds::Yes
     {
         let agent = match (&self.agent, seen.run) {
+            (Some(_), OfRun::Untold) => Holds::Unseen(Field::Agent),
             (None, _) => Holds::Yes,
             // The session itself is no subagent: that was observed.
             (Some(_), OfRun::Main) => Holds::No,
@@ -217,6 +221,8 @@ mod tests {
         assert_eq!(holds(Some(&other), of_it, None), Holds::No);
         // The session itself is no subagent, which is seen.
         assert_eq!(holds(None, OfRun::Main, None), Holds::No);
+        // Of a run that cannot be said, it was seen neither way.
+        assert_eq!(holds(Some(&model), OfRun::Untold, Some(&purpose)), Holds::Unseen(Field::Agent));
         let of_purpose = When::of_purpose(purpose.clone());
         let in_main = Observed { model: None, run: OfRun::Main, purpose: Some(&purpose) };
         assert_eq!(of_purpose.holds(&in_main), Holds::Yes);

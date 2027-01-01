@@ -1,0 +1,96 @@
+//! What is known of the Antigravity CLI and is asked through the list of the agents.
+
+use serde_json::Value;
+use tokenprobe_core::domain::label::Placed;
+use tokenprobe_core::domain::words::AgentId;
+
+/// The name its calls and its tool calls are kept and written with.
+pub const CLIENT: &str = "antigravity";
+
+/// What the resource of its events names as the service.
+pub const SERVICE: &str = "antigravity";
+
+/// The name it gives itself to an MCP server.
+pub const MCP_CLIENT: &str = "antigravity-client";
+
+/// The member of `_meta` that stands for the tool call. It is a member of the protocol that other
+/// clients send too, so it is read only where a member of this one is there.
+pub const TOOL_CALL: &str = "progressToken";
+
+/// The member of `_meta` that names the conversation of the run that asks.
+const CONVERSATION: &str = "antigravity.google/conversation_id";
+
+/// The member of `_meta` that names the conversation all of it belongs to.
+const ROOT: &str = "antigravity.google/root_conversation_id";
+
+/// What the tool `label` says a label of this client covers.
+pub const COVERS: &str = "Say what the work you are doing is for, when you start it. It covers \
+                          what you do until you end your turn: call it again when you go on after \
+                          a subagent reported back. It does not cover the subagents you start: \
+                          each calls it for itself, or you name its id in `agent`. Called by a \
+                          subagent, it covers that subagent.";
+
+/// What stands for the tool call in the `_meta` of a request of this client, of whatever type it is.
+pub fn tool_call(meta: &Value) -> Option<&Value> {
+    meta.get(CONVERSATION).filter(|said| !said.is_null())?;
+    meta.get(TOOL_CALL).filter(|token| !token.is_null())
+}
+
+/// The subagent a request is made in, when it is made in one. The session itself is not placed: its
+/// request does not name the go it is in. None too where one of the two conversations is not there
+/// or cannot be used.
+pub fn made_in(meta: &Value) -> Option<Placed> {
+    let text = |member: &str| meta.get(member).and_then(Value::as_str);
+    let (own, root) = (text(CONVERSATION)?, text(ROOT)?);
+    if own == root {
+        return None;
+    }
+    AgentId::new(own).ok().map(Placed::InAgent)
+}
+
+/// The provider as the GenAI conventions name it. One that is not known is as it was received.
+pub fn convention(received: &str) -> &str {
+    match received {
+        "API_PROVIDER_GOOGLE_GEMINI" => "gcp.gemini",
+        // The name of where it was called, as a model of another maker on Bedrock is named for
+        // Bedrock.
+        "API_PROVIDER_ANTHROPIC_VERTEX" => "gcp.vertex_ai",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn meta(own: &str, root: &str) -> Value {
+        json!({ CONVERSATION: own, ROOT: root, TOOL_CALL: "strand-1:3" })
+    }
+
+    #[test]
+    fn a_request_says_the_subagent_it_is_in_and_not_where_the_session_made_it() {
+        let agent = AgentId::new("child").expect("a word");
+        assert_eq!(
+            made_in(&meta("child", "root")),
+            Some(Placed::InAgent(agent))
+        );
+        assert_eq!(made_in(&meta("root", "root")), None);
+        assert_eq!(made_in(&json!({ CONVERSATION: "child" })), None);
+        assert_eq!(tool_call(&meta("root", "root")), Some(&json!("strand-1:3")));
+    }
+
+    #[test]
+    fn a_token_alone_is_that_of_any_client() {
+        assert_eq!(tool_call(&json!({ TOOL_CALL: "strand-1:3" })), None);
+        assert_eq!(tool_call(&json!({ CONVERSATION: "root" })), None);
+    }
+
+    #[test]
+    fn a_provider_is_named_as_the_conventions_name_it_when_it_is_known() {
+        assert_eq!(convention("API_PROVIDER_GOOGLE_GEMINI"), "gcp.gemini");
+        assert_eq!(convention("API_PROVIDER_ANTHROPIC_VERTEX"), "gcp.vertex_ai");
+        assert_eq!(convention("API_PROVIDER_OTHER"), "API_PROVIDER_OTHER");
+    }
+}

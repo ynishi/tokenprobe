@@ -48,7 +48,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::adapters::{self, Agent, Answer, Happened, Heard, Input, Labelled, On, ToAgent, Within};
+use crate::adapters::{
+    self, Answer, Happened, Heard, Hooked, Input, Labelled, On, ToAgent, Within,
+};
 use crate::labelling::{Labelling, Work};
 use crate::store::Store;
 use tokenprobe_core::app::{intake, label, rows};
@@ -71,7 +73,7 @@ const LAST: usize = 3;
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
 /// Answers the event of `agent` on standard input. Nothing that fails here fails the command.
-pub fn run(ledger: Result<PathBuf, Box<dyn Error>>, port: u16, agent: Agent) {
+pub fn run(ledger: Result<PathBuf, Box<dyn Error>>, port: u16, agent: Hooked) {
     let done =
         ledger.and_then(|ledger| hooked(&ledger, port, agent, io::stdin().lock(), io::stdout()));
     or_said(done);
@@ -92,7 +94,7 @@ fn or_said<T>(done: Outcome<T>) -> Option<T> {
 fn hooked(
     ledger: &Path,
     port: u16,
-    agent: Agent,
+    agent: Hooked,
     mut from: impl Read,
     mut to: impl Write,
 ) -> Outcome<()> {
@@ -163,7 +165,7 @@ struct Hook {
     labelling: Option<Labelling>,
     port: u16,
     /// Whose agent is told.
-    agent: Agent,
+    agent: Hooked,
 }
 
 impl Hook {

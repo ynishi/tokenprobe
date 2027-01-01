@@ -68,7 +68,6 @@
 pub mod event;
 pub mod facts;
 pub mod hook;
-mod json;
 pub mod provider;
 pub mod record;
 pub mod repos;

@@ -10,6 +10,14 @@ and this project adheres to
 
 ### Added
 
+- The events of the Antigravity CLI are received by `listen`: its calls with their tokens,
+  models, sessions and subagents, and its tool calls. What it sends while `listen` does not
+  run is lost. A row whose run cannot be told yet says so, and why.
+- The tool `label` takes a label from the Antigravity CLI, as an estimate. It covers what
+  the agent does until it ends its turn, and not the subagents it started.
+- `tokenprobe setup --for antigravity` writes what to set in it, and changes nothing.
+- Not there yet for it: the branch, worktree and repository of a row, telling its agent to
+  label, and a label of the agent reaching its subagents.
 - The session records of Codex are read: its calls with their tokens, models, sessions,
   subagents and tool calls, and the worktree and repository they were made in. After the
   update the next start of `listen` takes in those that changed since it began to follow

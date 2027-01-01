@@ -8,7 +8,8 @@ use tokenprobe_core::app::label::{AccountAsked, Labelled, Wanted};
 use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::app::{chart, group, intake, label, price, rows, rules};
 use tokenprobe_core::domain::call::{
-    AskedIn, Asker, Call, Run, Source, Statement, Tokens, ToolUse, Unasked, Unread,
+    AskedIn, AskedOn, Asker, Call, Client, Difference, OnStrand, Run, Source, Statement, Tokens,
+    ToolUse, Unasked, Unread,
 };
 use tokenprobe_core::domain::chart::{Change, Chart, ChartRefused, InUse};
 use tokenprobe_core::domain::evidence::Strength;
@@ -16,17 +17,22 @@ use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Subject};
 use tokenprobe_core::domain::price::{Draft, LIST, Price, PriceTable, Priced, Rates, Sound};
 use tokenprobe_core::domain::provided;
+use tokenprobe_core::domain::route::{Served, Stop};
 use tokenprobe_core::domain::row::{AskedBy, Desk, Placed as Account, Row, ToolCallRow, Unwritten};
+use tokenprobe_core::domain::row::{CallRow, Ground, Why};
+use tokenprobe_core::domain::rules::Field;
 use tokenprobe_core::domain::rules::{Rules, Wanted as Rule, When};
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::seen::Sighting;
+use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::tag::Tag;
+use tokenprobe_core::domain::told::Unsure;
 use tokenprobe_core::domain::unkept::Unkept;
 use tokenprobe_core::domain::words::{
-    AccountId, AccountName, AgentId, AgentKey, Basis, CallId, ChartId, ChartName, CommitHash,
-    Digest, GroupName, LineId, Model, Moment, PromptId, Purpose, RuleName, SessionId, ToolCallId,
-    Writer,
+    AccountId, AccountName, AgentId, AgentKey, AgentName, Basis, CallId, ChartId, ChartName,
+    ClientName, CommitHash, Digest, GroupName, LineId, Model, Moment, PromptId, Purpose, RuleName,
+    SessionId, StrandId, ToolCallId, ToolName, TurnId, Writer,
 };
 use tokenprobe_core::ports::{
     Aggregate, CallRepository, ChartRepository, Clock, End, GroupRepository, Ids, LabelRepository,
@@ -197,6 +203,25 @@ struct Calls {
     unread: BTreeSet<Unread>,
     read_since: BTreeSet<Digest>,
     seen: BTreeSet<Sighting>,
+    strands: BTreeMap<StrandId, Strand>,
+}
+
+impl Calls {
+    /// The sessions of all of a strand, and its own.
+    fn sessions_of_strand(&self, id: &StrandId) -> BTreeSet<SessionId> {
+        let named = self.strands.get(id).into_iter();
+        named
+            .flat_map(|strand| strand.every_root().each().chain(strand.every_own().each()))
+            .cloned()
+            .collect()
+    }
+
+    /// The sessions of the strands the tool call was asked for on.
+    fn sessions_asked_on(&self, tool: &ToolUse) -> BTreeSet<SessionId> {
+        let on = tool.every_strand().each();
+        on.flat_map(|asked| self.sessions_of_strand(&asked.on.strand))
+            .collect()
+    }
 }
 
 fn sessions_of(call: &Call) -> BTreeSet<SessionId> {
@@ -228,10 +253,18 @@ impl CallRepository for Calls {
         &mut self,
         calls: Vec<Call>,
         unasked: Unasked,
+        strands: Vec<Strand>,
         unread: Vec<Unread>,
         read_since: BTreeSet<Digest>,
         seen: BTreeSet<Sighting>,
     ) -> Kept<()> {
+        for strand in strands {
+            let id = strand.id().clone();
+            self.strands
+                .entry(id.clone())
+                .or_insert_with(|| Strand::named(id))
+                .join(strand);
+        }
         self.seen.extend(seen);
         self.read_since.extend(read_since);
         self.unasked.join(unasked);
@@ -248,7 +281,16 @@ impl CallRepository for Calls {
     fn sessions(&self) -> Kept<BTreeSet<SessionId>> {
         let told = self.held.values().flat_map(sessions_of);
         let asked = self.unasked.tool_calls().values().flat_map(asked_in);
-        Ok(told.chain(asked).collect())
+        let named = self
+            .strands
+            .keys()
+            .flat_map(|id| self.sessions_of_strand(id));
+        Ok(told.chain(asked).chain(named).collect())
+    }
+    fn strands(&self, sessions: &BTreeSet<SessionId>) -> Kept<Vec<Strand>> {
+        let of = self.strands.iter();
+        let of = of.filter(|(id, _)| !self.sessions_of_strand(id).is_disjoint(sessions));
+        Ok(of.map(|(_, strand)| strand.clone()).collect())
     }
     fn shared(&self) -> Kept<Vec<Family>> {
         let mut shared = Vec::new();
@@ -264,8 +306,21 @@ impl CallRepository for Calls {
         for (id, tool) in self.unasked.tool_calls() {
             let family = of_tool_calls.entry(id).or_default();
             family.sessions.extend(asked_in(tool));
+            family.sessions.extend(self.sessions_asked_on(tool));
         }
         shared.extend(of_tool_calls.into_values());
+        let mut of_names: BTreeMap<&ToolCallId, Family> = BTreeMap::new();
+        for tool in self.unasked.tool_calls().values() {
+            for name in tool.every_name().each() {
+                let family = of_names.entry(name).or_default();
+                family.sessions.extend(self.sessions_asked_on(tool));
+            }
+        }
+        shared.extend(of_names.into_values());
+        shared.extend(self.strands.keys().map(|id| Family {
+            sessions: self.sessions_of_strand(id),
+            ..Family::default()
+        }));
         Ok(shared)
     }
     fn of_sessions(&self, sessions: &BTreeSet<SessionId>) -> Kept<Vec<Call>> {
@@ -280,10 +335,23 @@ impl CallRepository for Calls {
         let mut asked = Unasked::default();
         for (id, tool) in self.unasked.tool_calls() {
             let runs = tool.everywhere_asked().each();
+            let mut told_here = false;
             for run in runs.filter(|run| sessions.contains(&run.session)) {
-                let told = asked.asked_in(id.clone(), run.clone());
+                asked.asked_in(id.clone(), run.clone());
+                told_here = true;
+            }
+            if !self.sessions_asked_on(tool).is_disjoint(sessions) {
+                for on in tool.every_strand().each() {
+                    asked.asked_on(id.clone(), on.clone());
+                }
+                told_here = true;
+            }
+            if told_here {
+                let told = asked.tells_of(id.clone());
                 let tools = tool.every_tool().each().cloned();
                 tools.for_each(|tool| told.is_of(tool));
+                let names = tool.every_name().each().cloned();
+                names.for_each(|name| told.known_as(name));
                 let places = tool.places().iter().cloned();
                 places.for_each(|place| told.worked_on(place));
                 let to = tool.messaged().iter().cloned();
@@ -1057,7 +1125,7 @@ fn a_tool_call_two_calls_are_said_to_have_asked_for_has_one_row_with_neither() {
     let rows = tool_rows(&out);
     let asked_by = |id: &str| match &rows[id].asked_by {
         AskedBy::Call { whole, .. } => Some(whole.id.as_str()),
-        AskedBy::Run { .. } | AskedBy::Unknown => None,
+        AskedBy::Run { .. } | AskedBy::Unplaced { .. } | AskedBy::Unknown => None,
     };
     assert_eq!(
         rows.keys().copied().collect::<Vec<_>>(),
@@ -1212,4 +1280,487 @@ fn every_call_and_tool_call_has_one_row_and_the_end_counts_them() {
     assert_eq!(end.labels_waiting, 1);
     assert_eq!(rows::sessions(&ledger.calls).unwrap().len(), 3);
     assert!(rows::unread(&ledger.calls).unwrap().is_empty());
+}
+
+// What follows is of a client that tells a run by a strand: its events of a response name the
+// conversation of the run alone, and those of its tool calls that of the session. All ids are made
+// up.
+
+fn client() -> ClientName {
+    ClientName::new("acme").unwrap()
+}
+
+fn session(id: &str) -> SessionId {
+    SessionId::new(id).unwrap()
+}
+
+fn on(strand: &str, turn: &str) -> OnStrand {
+    OnStrand {
+        strand: StrandId::new(strand).unwrap(),
+        turn: TurnId::new(turn).unwrap(),
+    }
+}
+
+/// What one delivery tells.
+#[derive(Clone, Default)]
+struct Delivery {
+    calls: Vec<Call>,
+    unasked: Unasked,
+    strands: Vec<Strand>,
+}
+
+impl Delivery {
+    fn with(mut self, other: Delivery) -> Delivery {
+        self.calls.extend(other.calls);
+        self.unasked.join(other.unasked);
+        self.strands.extend(other.strands);
+        self
+    }
+
+    fn told(self) -> intake::Told {
+        intake::Told {
+            calls: self.calls,
+            unasked: self.unasked,
+            strands: self.strands,
+            ..intake::Told::default()
+        }
+    }
+}
+
+/// The event of a response: it names the conversation of the run, and the strand when it has one.
+fn usage(id: &str, conversation: &str, made: Option<OnStrand>) -> Delivery {
+    let mut call = Call::named(CallId::new(id).unwrap());
+    call.says(Statement {
+        from: EVENT,
+        session: session(conversation),
+        run: Run::Main,
+        prompt: None,
+        model: Some(Model::new("m").unwrap()),
+        at: None,
+        tokens: Tokens {
+            input: 1,
+            output: 1,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_split: None,
+        },
+        client: Some(Client {
+            name: client(),
+            provider: None,
+        }),
+    });
+    call.made_on(made.clone());
+    let mut strands = Vec::new();
+    if let Some(made) = made {
+        let mut strand = Strand::named(made.strand);
+        strand.is_known_as(session(conversation));
+        strands.push(strand);
+    }
+    Delivery {
+        calls: vec![call],
+        strands,
+        ..Delivery::default()
+    }
+}
+
+/// The event of a step: it names the strand and the session all of it belongs to.
+fn step(strand: &str, root: &str) -> Delivery {
+    let mut told = Strand::named(StrandId::new(strand).unwrap());
+    told.is_of(session(root));
+    Delivery {
+        strands: vec![told],
+        ..Delivery::default()
+    }
+}
+
+/// The event of a tool call, which the client knows by `name` too.
+fn used(id: &str, name: &str, strand: &str, turn: &str, root: &str) -> Delivery {
+    let mut unasked = Unasked::default();
+    let asked = AskedOn {
+        on: on(strand, turn),
+        client: Some(client()),
+    };
+    let told = unasked.asked_on(tool(id), asked);
+    told.is_of(ToolName::new("run").unwrap());
+    told.known_as(tool(name));
+    step(strand, root).with(Delivery {
+        unasked,
+        ..Delivery::default()
+    })
+}
+
+/// A session with one call, and a subagent `c` of it with one.
+fn one_and_a_child() -> [Delivery; 4] {
+    [
+        usage("main", "r", Some(on("k0", "e0"))),
+        step("k0", "r"),
+        usage("sub", "c", Some(on("k1", "e1"))),
+        step("k1", "r"),
+    ]
+}
+
+fn ledger_of(deliveries: impl IntoIterator<Item = Delivery>) -> Ledger {
+    let mut ledger = Ledger::default();
+    for delivery in deliveries {
+        intake::take(delivery.told(), &mut ledger.calls, &mut ledger.subagents).unwrap();
+    }
+    ledger
+}
+
+fn tell(ledger: &mut Ledger, delivery: Delivery) {
+    intake::take(delivery.told(), &mut ledger.calls, &mut ledger.subagents).unwrap();
+}
+
+fn call_rows(out: &Out) -> BTreeMap<&str, &CallRow> {
+    let each = out.rows.iter().filter_map(|row| match row {
+        Row::Call(row) => Some((row.whole.id.as_str(), &**row)),
+        Row::ToolCall(_) => None,
+    });
+    each.collect()
+}
+
+/// The rows as text, in an order of their own.
+fn written(ledger: &Ledger) -> Vec<String> {
+    let mut rows: Vec<String> = ledger
+        .write()
+        .rows
+        .iter()
+        .map(|row| format!("{row:?}"))
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn run_of_agent(id: &str) -> Run {
+    Run::Agent {
+        id: AgentId::new(id).unwrap(),
+        name: None,
+    }
+}
+
+fn stopped_for(served: &Served) -> Option<Stop> {
+    match served {
+        Served::Stopped { why, .. } => Some(*why),
+        Served::Prompt { .. } => None,
+    }
+}
+
+/// The account a row has, by its name; none when it has none.
+fn account_of(row: &CallRow) -> Option<&str> {
+    match &row.marks.placed {
+        Account::Given { path, .. } => path.last().map(AccountName::as_str),
+        Account::Unlabelled(_) => None,
+    }
+}
+
+/// The names of two accounts an agent is offered.
+fn two_names() -> [String; 2] {
+    let (charts, rules) = (Charts::default(), InPlace::default());
+    let offered = label::offered(&BTreeSet::new(), &charts, &rules).unwrap();
+    [offered[0].name().to_string(), offered[1].name().to_string()]
+}
+
+/// An account given for a tool call by the id the client knows it by.
+fn label_by(ledger: &mut Ledger, name_of_tool: &str, account: String, strength: Strength) {
+    let on = Subject::MadeWith(tool(name_of_tool));
+    give_at(ledger, on, account, strength);
+}
+
+fn give_at(ledger: &mut Ledger, on: Subject, account: String, strength: Strength) {
+    let Ledger {
+        charts,
+        labels,
+        ids,
+        ..
+    } = ledger;
+    let asked = wanted(on, AccountAsked::Name(account));
+    label::give(asked, me(), strength, &Noon, charts, ids, labels).unwrap();
+}
+
+/// The events in one delivery or each in its own, in either order, come to the same rows.
+#[test]
+fn the_rows_of_strands_are_the_same_however_the_events_came() {
+    let all = || {
+        let [a, b, c, d] = one_and_a_child();
+        [a, b, c, d, used("x", "k1:1", "k1", "e1", "r")]
+    };
+    let one_by_one = ledger_of(all());
+    let turned = ledger_of(all().into_iter().rev());
+    let at_once = ledger_of([all().into_iter().fold(Delivery::default(), Delivery::with)]);
+    let twice = ledger_of(all().into_iter().chain(all()));
+    let expected = written(&one_by_one);
+    for ledger in [turned, at_once, twice] {
+        assert_eq!(written(&ledger), expected);
+    }
+    let out = one_by_one.write();
+    let calls = call_rows(&out);
+    assert_eq!(calls["main"].whole.run, Ok(Run::Main));
+    assert_eq!(calls["main"].served.prompt(), Some(&prompt("e0")));
+    assert_eq!(calls["sub"].whole.session, session("r"));
+    assert_eq!(calls["sub"].whole.run, Ok(run_of_agent("c")));
+    assert_eq!(stopped_for(&calls["sub"].served), Some(Stop::AnswerNotSeen));
+    assert_eq!(rows::sessions(&one_by_one.calls).unwrap().len(), 2);
+}
+
+/// What only the event of its response tells of is not the session itself; it is the
+/// subagent once a step says of which session it is.
+#[test]
+fn a_call_is_of_no_run_until_its_strand_stands() {
+    let mut ledger = ledger_of([usage("sub", "c", Some(on("k1", "e1")))]);
+    let out = ledger.write();
+    let row = call_rows(&out)["sub"];
+    assert_eq!(row.whole.session, session("c"));
+    assert_eq!(row.whole.run, Err(Unsure::NotSeen));
+    assert_eq!(stopped_for(&row.served), Some(Stop::RunNotSeen));
+    assert_eq!(row.served.prompt(), None);
+    tell(&mut ledger, step("k1", "r"));
+    let out = ledger.write();
+    let row = call_rows(&out)["sub"];
+    assert_eq!(
+        (row.whole.session.clone(), row.whole.run.clone()),
+        (session("r"), Ok(run_of_agent("c")))
+    );
+}
+
+/// A call with no strand, and one with two, are of no run that can be said.
+#[test]
+fn a_call_without_a_strand_or_with_two_that_differ_says_why() {
+    let ledger = ledger_of([
+        usage("none", "c", None),
+        usage("two", "d", Some(on("k1", "e1"))),
+        usage("two", "d", Some(on("k2", "e1"))),
+        step("k1", "r"),
+        step("k2", "r"),
+        usage("roots", "g", Some(on("k3", "e1"))),
+        step("k3", "r"),
+        step("k3", "q"),
+    ]);
+    let out = ledger.write();
+    let calls = call_rows(&out);
+    assert_eq!(calls["none"].whole.run, Err(Unsure::NotSeen));
+    assert_eq!(calls["two"].whole.run, Err(Unsure::Disputed));
+    assert_eq!(calls["roots"].whole.run, Err(Unsure::Disputed));
+    assert_eq!(stopped_for(&calls["roots"].served), Some(Stop::RunDisputed));
+}
+
+/// The row of a tool call of which no run can be said keeps its tool and its client, and
+/// a label given with it waits.
+#[test]
+fn a_tool_call_of_a_strand_that_does_not_stand_keeps_its_tool_and_its_label_waits() {
+    let mut ledger = ledger_of([used("x", "k1:1", "k1", "e1", "r")]);
+    label_by(&mut ledger, "k1:1", name(), Strength::Estimate);
+    let out = ledger.write();
+    let row = tool_rows(&out)["x"];
+    let AskedBy::Unplaced {
+        client: of,
+        why,
+        served,
+    } = &row.asked_by
+    else {
+        panic!("{:?}", row.asked_by)
+    };
+    assert_eq!((of.as_ref(), *why), (Some(&client()), Unsure::NotSeen));
+    assert_eq!(stopped_for(served), Some(Stop::RunNotSeen));
+    assert_eq!(row.tool.as_ref().map(ToolName::as_str), Some("run"));
+    assert_eq!(out.ended.unwrap().labels_waiting, 1);
+    // Two conversations claim the strand: not "not seen yet".
+    tell(&mut ledger, usage("one", "c", Some(on("k1", "e1"))));
+    tell(&mut ledger, usage("other", "d", Some(on("k1", "e1"))));
+    let out = ledger.write();
+    let AskedBy::Unplaced { why, .. } = &tool_rows(&out)["x"].asked_by else {
+        panic!("placed")
+    };
+    assert_eq!(*why, Unsure::Disputed);
+    assert_eq!(out.ended.unwrap().labels_waiting, 1);
+}
+
+/// Two goes of one strand are one run. The row of the session itself says why it has no prompt.
+#[test]
+fn a_call_said_of_two_goes_of_one_strand_has_its_run_and_no_prompt() {
+    let ledger = ledger_of([
+        usage("main", "r", Some(on("k0", "e0"))),
+        usage("main", "r", Some(on("k0", "e1"))),
+        step("k0", "r"),
+        usage("sub", "c", Some(on("k1", "e2"))),
+        usage("sub", "c", Some(on("k1", "e3"))),
+        step("k1", "r"),
+    ]);
+    let out = ledger.write();
+    let calls = call_rows(&out);
+    assert_eq!(calls["main"].whole.run, Ok(Run::Main));
+    assert_eq!(stopped_for(&calls["main"].served), Some(Stop::NoPrompt));
+    assert!(
+        matches!(
+            &calls["main"].whole.differences[..],
+            [Difference::Prompt(each)] if each.len() == 2
+        ),
+        "{:?}",
+        calls["main"].whole.differences
+    );
+    assert_eq!(calls["sub"].whole.run, Ok(run_of_agent("c")));
+    assert_eq!(calls["sub"].served.prompt(), None);
+}
+
+/// The request of a subagent names it, so its label is put on it: with no event of the tool call, and
+/// where two tool calls are known by one name. It waits where the strand says another run.
+#[test]
+fn a_label_of_a_request_that_names_a_subagent_waits_only_where_the_strand_says_another() {
+    let labelled = |tool_events: Vec<Delivery>| {
+        let mut ledger = ledger_of(one_and_a_child().into_iter().chain(tool_events));
+        let in_child = Placed::InAgent(AgentId::new("c").unwrap());
+        label::placed(tool("k1:1"), in_child, &mut ledger.labels).unwrap();
+        label_by(&mut ledger, "k1:1", name(), Strength::Estimate);
+        let out = ledger.write();
+        let calls = call_rows(&out);
+        let has = |call: &str| account_of(calls[call]).is_some();
+        let waiting = out.ended.as_ref().unwrap().labels_waiting;
+        (has("sub"), has("main"), waiting)
+    };
+    // No event of the tool call.
+    assert_eq!(labelled(Vec::new()), (true, false, 0));
+    // Two tool calls are known by the name.
+    let two = vec![
+        used("x", "k1:1", "k1", "e1", "r"),
+        used("y", "k1:1", "k1", "e1", "r"),
+    ];
+    assert_eq!(labelled(two), (true, false, 0));
+    // The strand of the tool call is that of the session itself.
+    let another = vec![used("x", "k1:1", "k0", "e0", "r")];
+    assert_eq!(labelled(another), (false, false, 1));
+}
+
+/// A name that is the id of a tool call means that one, and not one that is known by it.
+#[test]
+fn a_label_means_the_tool_call_that_has_the_id_before_one_known_by_it() {
+    let [a, b, c, d] = one_and_a_child();
+    let of_child = used("k0:1", "another-name", "k1", "e1", "r");
+    let of_session = used("x", "k0:1", "k0", "e0", "r");
+    let mut ledger = ledger_of([a, b, c, d, of_child, of_session]);
+    label_by(&mut ledger, "k0:1", name(), Strength::Estimate);
+    let out = ledger.write();
+    let calls = call_rows(&out);
+    assert_eq!(account_of(calls["sub"]), Some(name().as_str()));
+    assert_eq!(account_of(calls["main"]), None);
+}
+
+/// A rule that asks for an agent holds of no call whose run cannot be said.
+#[test]
+fn a_rule_that_asks_for_an_agent_does_not_hold_of_a_run_that_cannot_be_said() {
+    let mut ledger = ledger_of([usage("sub", "c", Some(on("k1", "e1")))]);
+    let account = provided::chart().unwrap().give_named(&name()).unwrap().at();
+    let rule = Rule {
+        name: RuleName::new("explore").unwrap(),
+        when: When::new(None, Some(AgentName::new("explore").unwrap()), None).unwrap(),
+        account: account.account,
+    };
+    ledger.put(vec![rule]).unwrap();
+    let out = ledger.write();
+    let placed = &call_rows(&out)["sub"].marks.placed;
+    assert!(
+        matches!(
+            placed,
+            Account::Unlabelled(Why::NotObserved(_, Field::Agent))
+        ),
+        "{placed:?}"
+    );
+}
+
+/// The sessions of one root hang together also when no call is of the root itself, and those of
+/// another root do not.
+#[test]
+fn the_strands_of_one_session_are_one_family() {
+    let mut ledger = ledger_of([
+        usage("c1", "c", Some(on("k1", "e1"))),
+        step("k1", "r"),
+        usage("d1", "d", Some(on("k2", "e2"))),
+        step("k2", "r"),
+        usage("z1", "z", Some(on("k3", "e3"))),
+        step("k3", "q"),
+        used("only", "k4:1", "k4", "e4", "t"),
+    ]);
+    give_at(
+        &mut ledger,
+        Subject::Session(session("r")),
+        name(),
+        Strength::Record,
+    );
+    let out = ledger.write();
+    let calls = call_rows(&out);
+    assert_eq!(account_of(calls["c1"]), Some(name().as_str()));
+    assert_eq!(account_of(calls["d1"]), Some(name().as_str()));
+    assert_eq!(account_of(calls["z1"]), None);
+    assert!(tool_rows(&out).contains_key("only"));
+}
+
+/// A label given with the name of a tool call reaches what it was made in, and the row
+/// says the tool call it means. Two that are known by one name are not chosen between.
+#[test]
+fn a_label_given_with_another_name_of_a_tool_call_reaches_when_one_has_it() {
+    let [a, b, c, d] = one_and_a_child();
+    let mut ledger = ledger_of([a, b, c, d, used("x", "k0:1", "k0", "e0", "r")]);
+    label_by(&mut ledger, "k0:1", name(), Strength::Estimate);
+    let out = ledger.write();
+    let row = call_rows(&out)["main"];
+    let Account::Given { source, .. } = &row.marks.placed else {
+        panic!("{:?}", row.marks.placed)
+    };
+    assert_eq!(source.strength, Strength::Estimate);
+    assert!(
+        matches!(&source.ground, Ground::ByLabel { made_with: Some(id), .. } if *id == tool("x"))
+    );
+    assert_eq!(out.ended.unwrap().labels_waiting, 0);
+    tell(&mut ledger, used("y", "k0:1", "k0", "e0", "r"));
+    let out = ledger.write();
+    assert_eq!(account_of(call_rows(&out)["main"]), None);
+    assert_eq!(out.ended.unwrap().labels_waiting, 1);
+}
+
+/// Who gives a label where, and what it reaches.
+#[test]
+fn a_label_reaches_the_go_of_the_session_or_all_of_the_subagent() {
+    let [first, second] = two_names();
+    // The label of the session itself: all calls of its go, not those of a later go, and not those
+    // of a subagent.
+    let mut ledger = ledger_of(one_and_a_child());
+    tell(&mut ledger, usage("more", "r", Some(on("k0", "e0"))));
+    tell(&mut ledger, usage("later", "r", Some(on("k0", "e9"))));
+    label_by(&mut ledger, "k0:1", first.clone(), Strength::Estimate);
+    // It waits until the event of the tool call comes.
+    assert_eq!(ledger.write().ended.unwrap().labels_waiting, 1);
+    tell(&mut ledger, used("x", "k0:1", "k0", "e0", "r"));
+    let out = ledger.write();
+    let calls = call_rows(&out);
+    assert_eq!(account_of(calls["main"]), Some(first.as_str()));
+    assert_eq!(account_of(calls["more"]), Some(first.as_str()));
+    assert_eq!(account_of(calls["later"]), None);
+    assert_eq!(account_of(calls["sub"]), None);
+
+    // The label of a subagent: all calls of the subagent, in every go of it.
+    tell(&mut ledger, usage("sub2", "c", Some(on("k1", "e8"))));
+    tell(&mut ledger, used("y", "k1:1", "k1", "e1", "r"));
+    label_by(&mut ledger, "k1:1", second.clone(), Strength::Estimate);
+    let out = ledger.write();
+    let calls = call_rows(&out);
+    assert_eq!(account_of(calls["sub"]), Some(second.as_str()));
+    assert_eq!(account_of(calls["sub2"]), Some(second.as_str()));
+    assert_eq!(account_of(calls["main"]), Some(first.as_str()));
+
+    // One stated on the subagent, as the session itself gives it by name, holds over its estimate.
+    let agent = Subject::Agent(AgentId::new("c").unwrap());
+    give_at(&mut ledger, agent, first.clone(), Strength::Record);
+    let out = ledger.write();
+    assert_eq!(account_of(call_rows(&out)["sub"]), Some(first.as_str()));
+}
+
+/// REQ-59: an account stated on the session holds over the estimate of a tool call.
+#[test]
+fn an_account_stated_on_the_session_holds_over_the_label_of_a_tool_call() {
+    let [first, second] = two_names();
+    let [a, b, c, d] = one_and_a_child();
+    let mut ledger = ledger_of([a, b, c, d, used("x", "k0:1", "k0", "e0", "r")]);
+    label_by(&mut ledger, "k0:1", first, Strength::Estimate);
+    let on = Subject::Session(session("r"));
+    give_at(&mut ledger, on, second.clone(), Strength::Record);
+    let out = ledger.write();
+    assert_eq!(account_of(call_rows(&out)["main"]), Some(second.as_str()));
 }

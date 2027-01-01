@@ -19,6 +19,7 @@ use crate::domain::row::{owed, rows, Desk, Row};
 use crate::domain::scope::{families, Family, Scope};
 use crate::domain::seen::Sightings;
 use crate::domain::standing::{Given, Standing, Waiting};
+use crate::domain::strand::Strands;
 use crate::domain::subagent::Subagent;
 use crate::domain::words::{Moment, PromptId, SessionId};
 use crate::ports::{
@@ -67,6 +68,9 @@ pub fn write() -> Result<End, Stopped>
         // A commit of one of these is of the same row.
         ours.join(unasked.taken_of(&ours));
         ours.join(if family.sessions.is_empty() { std::mem::take(&mut unasked) } else { unasked.asked_by(&calls) });
+        // What was told by strands is said of sessions and runs here, before anything reads it.
+        let strands = Strands::of(CallRepository::strands(&family.sessions)?);
+        let (calls, ours) = strands.settled(calls, ours);
         let subagents = SubagentRepository::of_sessions(&family.sessions)?;
         let seen = Sightings::of(CallRepository::seen_in(&family.sessions)?);
         write_scope(calls, ours, subagents, seen, &given, &desk, &mut waiting, &mut end)?;

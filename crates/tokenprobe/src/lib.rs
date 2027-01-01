@@ -51,7 +51,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | `adapters` | what is known of each agent, Claude Code and Codex: a module for each, and the list of them that the rest asks |
+//! | `adapters` | what is known of each agent, Claude Code, Codex and the Antigravity CLI: a module for each, and the list of them that the rest asks |
 //! | `store` | how the ledger is kept |
 //! | `records` | a session record, read whole or read on as it grows |
 //! | `command` | the commands, one module each |
@@ -59,7 +59,7 @@
 //! | `listen` | the receiver of the events, and of the hooks that say where a tool call runs; after each it reads on in the session records |
 //! | `branch` | the branch checked out in a directory, as git says it |
 //! | `hook` | what has the agent label every message |
-//! | `setup` | what Claude Code is set to, shown, put in and taken out; what Codex is set to, shown |
+//! | `setup` | what Claude Code is set to, shown, put in and taken out; what Codex and the Antigravity CLI are set to, shown |
 //! | `labelling` | the command an agent gives a label with, and the names of the MCP server and its tool |
 //! | `view` | what the rows and the spans look like, and which fields of them are handed over |
 //! | `settings` | what the user says each tool is handed, and which directory is which repository |
@@ -70,9 +70,9 @@
 //! The rules of all of it (which label holds, what a chart allows, how the records and the events
 //! make one call) are in `tokenprobe-core`, which touches no file, no clock and no network. What
 //! an agent writes, sends and reads is known to its module of `adapters` alone, and how the ledger
-//! is kept to `store` alone; neither knows the other, nor the commands. For its hooks of a place,
-//! its session records and its words the rest of the program asks `adapters::Agent`. `adapters`
-//! says what names a module itself.
+//! is kept to `store` alone; neither knows the other, nor the commands. For its words the rest of
+//! the program asks `adapters::Agent`, for its session records `adapters::Recorded` and for its
+//! hooks `adapters::Hooked`. `adapters` says what names a module itself.
 //!
 //! There is one program for all of it, with every adapter in it and no feature to choose. This crate is
 //! that program: what of it is public is so for its own tests, and changes without notice.
@@ -108,6 +108,20 @@
 //! ids and the directory are sent to `listen`, which asks git for the branch and reads on in the
 //! records of that session. So the rows of a session at work come in, with their branch. It does not
 //! hold the agent at its stop.
+//!
+//! # The Antigravity CLI
+//!
+//! Of the Antigravity CLI the events are received by `listen`, and no record is read: what it sends
+//! while `listen` does not run is lost. No event says both which session a run belongs to and which
+//! run of it this is, so that is put together from what the events say when the rows are made.
+//! While it cannot be, the row says `untold` in `run` and why, its call stays in the conversation
+//! its event names, and a label the session itself gave there waits. The label of a subagent is put
+//! on the subagent its request names. The calls of a subagent do not say which prompt they served.
+//!
+//! `tokenprobe setup --for antigravity` writes what to set, and changes nothing. Its agent labels
+//! its work with the tool `label`, and is not told to: no hook of it is run. A label it gives is an
+//! estimate, and reaches the calls of its prompt or of its subagent, not those of the subagents it
+//! started. The rows have no branch, worktree or repository.
 //!
 //! # Which account holds
 //!
@@ -171,6 +185,11 @@
 //! Codex it is sent the ids and the directory alone, by `tokenprobe hook`, and does the same with
 //! them. That command reads of its input the name of the event, those ids and the directory: no
 //! message, nothing a tool was given and no answer of the agent.
+//!
+//! The events of the Antigravity CLI hold the mail address and the account id of the user. Of them
+//! `listen` reads the ids of the response, the conversation, the run and the tool call, the model,
+//! the provider, the counts of the tokens, the name of the tool and the number of the step, and of
+//! their resource the name of the service. Nothing else of them is read or kept.
 //!
 //! `listen` also reads the session records of this machine, below the directory of Claude Code
 //! (`CLAUDE_CONFIG_DIR`, else `.claude` in the home directory), and nothing else there but the meta
@@ -267,7 +286,10 @@
 //!
 //! # Limitations
 //!
-//! - Claude Code and Codex are the agents read. Of Codex no events say what its calls cost.
+//! - Claude Code, Codex and the Antigravity CLI are the agents read. Of the last two no events say
+//!   what their calls cost.
+//! - Of the Antigravity CLI no row has a branch, a worktree or a repository, no row of a tool call
+//!   says which call asked for it, and no subagent is tied to what started it.
 //! - Without the hooks of Codex, or while the user does not trust them there, a session that is at
 //!   work comes into the ledger at the next start of `listen` or by an import, its calls have no
 //!   branch, and its agent is not told to label. With them, the branch of a run is told when the run
@@ -397,12 +419,13 @@ use std::error::Error;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use clap::builder::PossibleValue;
 use clap::{Parser, Subcommand, ValueEnum};
 use tokenprobe_core::app::stopped::Stopped;
 
-use adapters::Agent;
+use adapters::{Agent, Hooked};
 
 use command::chart::ChartArgs;
 use command::group::GroupAction;
@@ -438,6 +461,19 @@ impl ValueEnum for Agent {
     }
 }
 
+/// An agent that runs hooks, as `--for` of `hook` names it: as the agent it is.
+impl ValueEnum for Hooked {
+    fn value_variants<'a>() -> &'a [Hooked] {
+        static ALL: LazyLock<Vec<Hooked>> =
+            LazyLock::new(|| Agent::ALL.into_iter().filter_map(Agent::hooked).collect());
+        &ALL
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        self.agent().to_possible_value()
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Keep the calls of the session records below a path, those of Claude Code and of Codex.
@@ -455,12 +491,14 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         repos: Option<PathBuf>,
     },
-    /// Receive the events Claude Code sends while it works, until it is stopped. They say what a
-    /// call was for and what it cost, which the session records do not.
+    /// Receive the events Claude Code and the Antigravity CLI send while they work, until it is
+    /// stopped. Those of Claude Code say what a call was for and what it cost, which its session
+    /// records do not. Of the Antigravity CLI no record is read.
     ///
-    /// After an event it reads what was added to the session records of that session, and when it
-    /// starts, what was added while it did not run. The records are those of this machine, in the
-    /// directory `CLAUDE_CONFIG_DIR` names, else in `.claude` of the home directory. `import` is for
+    /// After an event of Claude Code it reads what was added to the session records of that
+    /// session, and when it starts, what was added while it did not run. The records are those of
+    /// this machine, in the directory `CLAUDE_CONFIG_DIR` names, else in `.claude` of the home
+    /// directory. `import` is for
     /// those of before. At its start it reads the records of Codex in the same way, in the
     /// directory `CODEX_HOME` names, else in `.codex` of the home directory. With the hooks
     /// `setup --for codex` writes, it reads on in those of a session that is at work too.
@@ -480,8 +518,8 @@ enum Command {
     },
     /// Write what to set so that Claude Code sends its events, has the tool `label` and has its
     /// agent label every message; or set it (`install`), or take it out again (`uninstall`). With
-    /// `--for codex`, write what to set in Codex; `install` and `uninstall` are not there for it
-    /// yet.
+    /// `--for codex`, write what to set in Codex, and with `--for antigravity` what to set in the
+    /// Antigravity CLI; `install` and `uninstall` are not there for these yet.
     Setup {
         /// The port `listen` is given.
         #[arg(long, default_value_t = listen::PORT)]
@@ -500,8 +538,8 @@ enum Command {
         #[arg(long, default_value_t = listen::PORT)]
         port: u16,
         /// The agent that runs it.
-        #[arg(long = "for", value_enum, default_value_t = Agent::ClaudeCode)]
-        agent: Agent,
+        #[arg(long = "for", value_enum, default_value_t = Hooked::ClaudeCode)]
+        agent: Hooked,
     },
     /// Show, choose or change the charts of accounts. The one tokenprobe provides is used until
     /// another is chosen.
@@ -544,7 +582,7 @@ enum Command {
     ///   prompts that one is `continued` from, and the `strength` of that; or why it is not told
     ///   (`stopped`), and `at` which subagent
     /// - run: main, or the subagent: its id (`agent`), its `name`, and the tool call it was
-    ///   `started_by`
+    ///   `started_by`; or why it cannot be said which it is (`untold`)
     /// - asked_by, tool: the call that asked for the tool call, and the name of the tool
     /// - skill: its `name`, and the tool call it was `loaded_by`
     /// - branch, worktree, repo: the names of where the call was made, as seen while it was made,

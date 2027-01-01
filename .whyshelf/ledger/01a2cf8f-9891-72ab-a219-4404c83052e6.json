@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798778623908,
+  "expires": null,
+  "frame": [
+    {
+      "address": "99a596f6178a05c0ed7ba3eb380a770163d9aeda",
+      "hash": "sha256:a5e401e20cf10d17d379e152a9d350cf970f29b553b445cab4615eade12987bb",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "187"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2cf7d-07ab-72ed-b98d-b45e5c348e32"
+    }
+  ],
+  "id": "01a2cf8f-9891-72ab-a219-4404c83052e6",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Reviewed by an agent that did not write it, its findings put right, and the events and labels seen at work with the client itself",
+  "revision": "117c76f277f58892d18a3df578e7fee207d52a63",
+  "seen": "sha256:e3fe1f16d836e9f75d0db8c2778ecb2ec013740ef0de23126b81527cc4d21ba0",
+  "seen_address": "e6d5cac2b12e8ffb63016377af6c27f8a0178d33",
+  "subject": "01a2cf7d-07ab-72ed-b98d-b45fd59d62c1",
+  "v": 1,
+  "verb": "approve"
+}

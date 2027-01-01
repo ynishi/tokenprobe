@@ -29,8 +29,8 @@ use super::result::{Said, ToolResult, made_by, sole_answered, workflow_of};
 use super::site::{PlaceInput, site_of};
 use super::walk::NOTICE;
 use crate::adapters::claude_code::facts::{Telling, Unused, count};
-use crate::adapters::claude_code::json::{Member, Obj, member_of, opens_an_object, unbuffered};
 use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::wire::json::{Member, Obj, member_of, opens_an_object, unbuffered};
 
 /// What stands around the id of the tool call in the text of a notice.
 const OPEN: &str = "<tool-use-id>";

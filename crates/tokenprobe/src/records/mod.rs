@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Where the records of an agent are, how they are named, what its lines say and what a record rests
-//! on beside them is asked of [`Agent`]. Here is what rests on a file growing alone.
+//! on beside them is asked of [`Recorded`]. Here is what rests on a file growing alone.
 //!
 //! | module | holds |
 //! |---|---|
@@ -37,14 +37,15 @@ use tokenprobe_core::domain::words::{AgentId, Moment, SessionId};
 pub use self::follow::{Following, ReadOn, Why, is_to_read};
 use self::lines::{Piece, next_piece};
 use crate::adapters::{
-    self, Agent, Follow, Kept, Read, RecordName, Repos, RestsOn, SourceError, UnreadBefore,
+    self, Agent, Follow, Kept, Read, RecordName, Recorded, Repos, RestsOn, SourceError,
+    UnreadBefore,
 };
 
 /// Whose record it is. Ids and the name of its file alone.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Of {
     /// The agent that writes it.
-    pub agent: Agent,
+    pub agent: Recorded,
     /// The session.
     pub session: SessionId,
     /// The run of a subagent; none for the session itself.
@@ -93,7 +94,7 @@ pub struct Looked {
 
 impl Looked {
     /// What an adapter found of the records of `agent`.
-    fn of_an_adapter(agent: Agent, looked: adapters::Looked) -> Looked {
+    fn of_an_adapter(agent: Recorded, looked: adapters::Looked) -> Looked {
         let found = looked.found.into_iter().map(|record| {
             let (by, beside) = match &record.follow {
                 Follow::Run(rests) => (Follow::Run(()), Some(rests.number)),
@@ -146,7 +147,7 @@ pub struct Records {
 pub fn here() -> Result<Records, String> {
     let mut kept = Vec::new();
     let mut refused = Vec::new();
-    for agent in Agent::ALL {
+    for agent in Agent::ALL.into_iter().filter_map(Agent::recorded) {
         match agent.records_directory() {
             Ok(directory) => kept.push(agent.kept_below(directory)),
             Err(why) => refused.push(why),
@@ -161,7 +162,7 @@ pub fn here() -> Result<Records, String> {
 impl Records {
     /// Those of one agent below this directory, which the agent keeps its records in. It need not be
     /// there.
-    pub fn below(agent: Agent, directory: PathBuf) -> Records {
+    pub fn below(agent: Recorded, directory: PathBuf) -> Records {
         Records {
             kept: vec![agent.kept_below(directory)],
             refused: Vec::new(),
@@ -174,7 +175,7 @@ impl Records {
     }
 
     /// The records of a session of an agent and of its subagents.
-    pub fn of(&mut self, agent: Agent, session: &SessionId) -> Looked {
+    pub fn of(&mut self, agent: Recorded, session: &SessionId) -> Looked {
         let mut looked = Looked::default();
         for kept in self.kept.iter_mut().filter(|kept| kept.agent() == agent) {
             looked.add(Looked::of_an_adapter(agent, kept.of(session)));
@@ -219,11 +220,11 @@ pub fn read_file(
     let unfinished = loop {
         match next_piece(&mut from, &mut held).map_err(failed)? {
             Piece::Line(line) => {
-                if reading.is_none() && Agent::is_without_owner(path, line) {
+                if reading.is_none() && Recorded::is_without_owner(path, line) {
                     return Ok(Read::without_owner());
                 }
                 reading
-                    .get_or_insert_with(|| Agent::of_first_line(line).reading(path))
+                    .get_or_insert_with(|| Recorded::of_first_line(line).reading(path))
                     .line(line, at, repos, before);
             }
             Piece::Unfinished => break true,
@@ -231,7 +232,7 @@ pub fn read_file(
         }
     };
     // One of no whole line says nothing of whose it is: what lies beside one of Claude Code is told.
-    let reading = reading.unwrap_or_else(|| Agent::ClaudeCode.reading(path));
+    let reading = reading.unwrap_or_else(|| Recorded::ClaudeCode.reading(path));
     Ok(Read {
         unfinished,
         ..reading.told()

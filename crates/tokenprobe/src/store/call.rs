@@ -14,6 +14,9 @@
 //! go of a subagent (`in_turn`). `statement` alone says into which of the two a call goes. A question
 //! that leads from a session, a prompt or a call to the others asks both.
 //!
+//! What is told by strands is in `strand`, `made_on` and `asked_on`, as told. A question that leads
+//! from a session asks them too: a strand ties the sessions it names.
+//!
 //! An input that could not be read stays in `unread`. That it was read since is a row of `read_since`,
 //! and one that has it is told no more, in whatever order the two came.
 
@@ -21,16 +24,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Row};
 use tokenprobe_core::domain::call::{
-    Answers, AskedIn, Asker, CacheWriteSplit, Call, Client, How, Notice, Path, Ran, Run, Site,
-    Source, Statement, Tokens, ToolUse, Unasked, Unread, WorkPlace,
+    Answers, AskedIn, AskedOn, Asker, CacheWriteSplit, Call, Client, How, Notice, OnStrand, Path,
+    Ran, Run, Site, Source, Statement, Tokens, ToolUse, Unasked, Unread, WorkPlace,
 };
 use tokenprobe_core::domain::label::Placed;
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
+use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::words::{
     AgentId, AgentKey, AgentName, BranchName, CallId, ClientName, CommitHash, Digest, Model,
     Moment, NotAWord, PromptId, ProviderName, Purpose, Reason, RepoName, ReportedCost, SessionId,
-    SkillName, ToolCallId, ToolName, TurnId, WorktreeName,
+    SkillName, StrandId, ToolCallId, ToolName, TurnId, WorktreeName,
 };
 use tokenprobe_core::ports::{CallRepository, RepositoryFailed};
 
@@ -56,18 +60,22 @@ impl CallRepository for CallStore {
         &mut self,
         calls: Vec<Call>,
         unasked: Unasked,
+        strands: Vec<Strand>,
         unread: Vec<Unread>,
         read_since: BTreeSet<Digest>,
         seen: BTreeSet<Sighting>,
     ) -> Result<(), RepositoryFailed> {
-        let tells_nothing = calls.is_empty() && unasked.is_empty() && seen.is_empty();
+        let tells_nothing =
+            calls.is_empty() && unasked.is_empty() && strands.is_empty() && seen.is_empty();
         // That a record told nothing up to there is to be known, too.
         let is_marked = self.1.is_some();
         if tells_nothing && unread.is_empty() && read_since.is_empty() && !is_marked {
             return self.0.let_go();
         }
         self.0.write(|db| {
-            each_fact(&calls, &unasked, &unread, &mut |fact| fact.keep(db))?;
+            each_fact(&calls, &unasked, &strands, &unread, &mut |fact| {
+                fact.keep(db)
+            })?;
             seen.iter()
                 .try_for_each(|one| sighting_fact(one).keep(db))?;
             read_since
@@ -75,6 +83,13 @@ impl CallRepository for CallStore {
                 .try_for_each(|digest| insert(db, "read_since", vec![("digest", text(digest))]))?;
             self.1.iter().try_for_each(|mark| followed::keep(db, mark))
         })
+    }
+
+    fn strands(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Strand>, RepositoryFailed> {
+        let strands = self
+            .0
+            .read_on(|db| read_strands_in(db, sessions.iter().map(SessionId::as_str)))?;
+        Ok(strands.unwrap_or_default())
     }
 
     fn seen_in(
@@ -91,7 +106,9 @@ impl CallRepository for CallStore {
         let sessions = self.0.read_on(|db| {
             let mut read = db.prepare(
                 "SELECT session FROM statement UNION SELECT session FROM client_statement
-                 UNION SELECT session FROM asked_in",
+                 UNION SELECT session FROM asked_in
+                 UNION SELECT root FROM strand WHERE root IS NOT NULL
+                 UNION SELECT own FROM strand WHERE own IS NOT NULL",
             )?;
             let sessions = read.query_map([], |row| row.get::<_, String>(0))?;
             sessions
@@ -181,14 +198,26 @@ impl CallRepository for CallStore {
                  UNION
                  SELECT hex(notice.said), asked_in.session, NULL
                  FROM notice JOIN asked_in USING (tool_call)",
-                "WITH tied (tool_call) AS (
+                // `asked` has the sessions of the runs that asked for a tool call by no call that
+                // is said: those that are told, and those of the strand it was asked for on.
+                "WITH asked (tool_call, session) AS (
+                     SELECT tool_call, session FROM asked_in
+                     UNION
+                     SELECT asked_on.tool_call, strand.root
+                     FROM asked_on JOIN strand ON strand.strand = asked_on.strand
+                     WHERE strand.root IS NOT NULL
+                     UNION
+                     SELECT asked_on.tool_call, strand.own
+                     FROM asked_on JOIN strand ON strand.strand = asked_on.strand
+                     WHERE strand.own IS NOT NULL),
+                 tied (tool_call) AS (
                      SELECT tool_call FROM tool_use GROUP BY tool_call
                      HAVING COUNT(DISTINCT call) > 1
                      UNION
-                     SELECT tool_call FROM asked_in GROUP BY tool_call
+                     SELECT tool_call FROM asked GROUP BY tool_call
                      HAVING COUNT(DISTINCT session) > 1
                      UNION
-                     SELECT tool_call FROM asked_in JOIN tool_use USING (tool_call))
+                     SELECT tool_call FROM asked JOIN tool_use USING (tool_call))
                  SELECT tool_use.tool_call, statement.session, NULL
                  FROM tool_use JOIN statement ON statement.call = tool_use.call
                  WHERE tool_use.tool_call IN (SELECT tool_call FROM tied)
@@ -203,8 +232,22 @@ impl CallRepository for CallStore {
                  AND NOT EXISTS (
                      SELECT 1 FROM client_statement WHERE client_statement.call = tool_use.call)
                  UNION
-                 SELECT tool_call, session, NULL FROM asked_in
+                 SELECT tool_call, session, NULL FROM asked
                  WHERE tool_call IN (SELECT tool_call FROM tied)",
+                // A strand ties the session all of it is of with the one it has alone.
+                "SELECT strand, root, NULL FROM strand WHERE root IS NOT NULL
+                 UNION
+                 SELECT strand, own, NULL FROM strand WHERE own IS NOT NULL",
+                // Two tool calls that are known by one id are looked at together.
+                "SELECT asked_did.known_as, strand.root, NULL
+                 FROM asked_did JOIN asked_on ON asked_on.tool_call = asked_did.tool_call
+                 JOIN strand ON strand.strand = asked_on.strand
+                 WHERE asked_did.known_as IS NOT NULL AND strand.root IS NOT NULL
+                 UNION
+                 SELECT asked_did.known_as, strand.own, NULL
+                 FROM asked_did JOIN asked_on ON asked_on.tool_call = asked_did.tool_call
+                 JOIN strand ON strand.strand = asked_on.strand
+                 WHERE asked_did.known_as IS NOT NULL AND strand.own IS NOT NULL",
             ] {
                 let mut read = db.prepare(query)?;
                 let mut rows = read.query([])?;
@@ -283,9 +326,61 @@ const MADE_IN: &str = "SELECT call FROM statement INDEXED BY statement_in
 /// Where tool calls were asked for by a run, by no call that is said. [`tell_asked`] reads a row.
 const ASKED_IN: &str = "SELECT tool_call, session, client, agent, turn FROM asked_in";
 /// What is told of such tool calls. [`tell_did`] reads a row.
-const ASKED_DID: &str = "SELECT tool_call, tool, worktree, repo, sent_to FROM asked_did";
+const ASKED_DID: &str = "SELECT tool_call, tool, worktree, repo, sent_to, known_as FROM asked_did";
+/// Where tool calls were asked for on a strand. [`tell_asked_on`] reads a row.
+const ASKED_ON: &str = "SELECT tool_call, strand, turn, client FROM asked_on";
+/// What is told of strands. [`read_strands`] reads a row.
+const STRANDS: &str = "SELECT strand, root, own FROM strand";
 
-/// What is told of the tool calls that a run of these sessions asked for, but for their commits.
+/// The strands that are said to be of one of these sessions, or to have it alone, each with all that
+/// is told of it.
+fn read_strands_in<'a>(
+    db: &Connection,
+    sessions: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Strand>, Fault> {
+    let sessions = list(sessions)?;
+    strands_of(
+        db,
+        &format!(
+            "{STRANDS} WHERE strand IN (
+                 SELECT strand FROM strand WHERE root IN (SELECT value FROM json_each(?1))
+                 UNION
+                 SELECT strand FROM strand WHERE own IN (SELECT value FROM json_each(?1)))"
+        ),
+        [sessions],
+    )
+}
+
+/// Every strand, for one who holds little.
+pub(crate) fn read_strands(db: &Connection) -> Result<Vec<Strand>, Fault> {
+    strands_of(db, STRANDS, [])
+}
+
+fn strands_of(
+    db: &Connection,
+    query: &str,
+    with: impl rusqlite::Params,
+) -> Result<Vec<Strand>, Fault> {
+    let mut read = db.prepare_cached(query)?;
+    let mut rows = read.query(with)?;
+    let mut strands: BTreeMap<StrandId, Strand> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id = word(row.get::<_, String>(0)?, StrandId::kept)?;
+        let strand = strands
+            .entry(id.clone())
+            .or_insert_with(|| Strand::named(id));
+        if let Some(root) = maybe(row.get::<_, Option<String>>(1)?, SessionId::kept)? {
+            strand.is_of(root);
+        }
+        if let Some(own) = maybe(row.get::<_, Option<String>>(2)?, SessionId::kept)? {
+            strand.is_known_as(own);
+        }
+    }
+    Ok(strands.into_values().collect())
+}
+
+/// What is told of the tool calls that a run of these sessions asked for, or that were asked for on a
+/// strand of these sessions, but for their commits.
 fn read_asked_in<'a>(
     db: &Connection,
     sessions: impl Iterator<Item = &'a str>,
@@ -298,6 +393,16 @@ fn read_asked_in<'a>(
     let mut rows = read.query([&sessions])?;
     while let Some(row) = rows.next()? {
         tell_asked(&mut all, row)?;
+    }
+    let mut read = db.prepare_cached(&format!(
+        "{ASKED_ON} WHERE strand IN (
+             SELECT strand FROM strand WHERE root IN (SELECT value FROM json_each(?1))
+             UNION
+             SELECT strand FROM strand WHERE own IN (SELECT value FROM json_each(?1)))"
+    ))?;
+    let mut rows = read.query([&sessions])?;
+    while let Some(row) = rows.next()? {
+        tell_asked_on(&mut all, row)?;
     }
     let ids = list(all.tool_calls().keys().map(ToolCallId::as_str))?;
     let mut read = db.prepare_cached(&format!(
@@ -316,7 +421,11 @@ type TellBeside = fn(&mut Unasked, &Row) -> Result<(), Fault>;
 /// Everything there is of tool calls without the call that asked for them, for one who holds little.
 pub(crate) fn read_beside(db: &Connection) -> Result<Unasked, Fault> {
     let mut all = read_unasked(db)?;
-    let each: [(&str, TellBeside); 2] = [(ASKED_IN, tell_asked), (ASKED_DID, tell_did)];
+    let each: [(&str, TellBeside); 3] = [
+        (ASKED_IN, tell_asked),
+        (ASKED_ON, tell_asked_on),
+        (ASKED_DID, tell_did),
+    ];
     for (query, tell) in each {
         let mut read = db.prepare_cached(query)?;
         let mut rows = read.query([])?;
@@ -345,17 +454,30 @@ fn tell_asked(all: &mut Unasked, row: &Row) -> Result<(), Fault> {
     Ok(())
 }
 
-/// A row that tells none of the three things, or two of them, is a value that is none of its kind.
+fn tell_asked_on(all: &mut Unasked, row: &Row) -> Result<(), Fault> {
+    let on = OnStrand {
+        strand: word(row.get::<_, String>(1)?, StrandId::kept)?,
+        turn: word(row.get::<_, String>(2)?, TurnId::kept)?,
+    };
+    let client = maybe(row.get::<_, Option<String>>(3)?, ClientName::kept)?;
+    let id = word(row.get::<_, String>(0)?, ToolCallId::kept)?;
+    all.asked_on(id, AskedOn { on, client });
+    Ok(())
+}
+
+/// A row that tells none of the four things, or two of them, is a value that is none of its kind.
 fn tell_did(all: &mut Unasked, row: &Row) -> Result<(), Fault> {
     let tool = maybe(row.get::<_, Option<String>>(1)?, ToolName::kept)?;
     let worktree = maybe(row.get::<_, Option<String>>(2)?, WorktreeName::kept)?;
     let repo = maybe(row.get::<_, Option<String>>(3)?, RepoName::kept)?;
     let to = maybe(row.get::<_, Option<String>>(4)?, AgentId::kept)?;
+    let name = maybe(row.get::<_, Option<String>>(5)?, ToolCallId::kept)?;
     let of = all.tells_of(word(row.get::<_, String>(0)?, ToolCallId::kept)?);
-    match (tool, WorkPlace::of(repo, worktree), to) {
-        (Some(tool), None, None) => of.is_of(tool),
-        (None, Some(place), None) => of.worked_on(place),
-        (None, None, Some(to)) => of.sent(to),
+    match (tool, WorkPlace::of(repo, worktree), to, name) {
+        (Some(tool), None, None, None) => of.is_of(tool),
+        (None, Some(place), None, None) => of.worked_on(place),
+        (None, None, Some(to), None) => of.sent(to),
+        (None, None, None, Some(name)) => of.known_as(name),
         (..) => return Err(no("fact of a tool call")(&"it does not tell one thing")),
     }
     Ok(())
@@ -403,11 +525,20 @@ pub(crate) fn keep_unread(db: &Connection, unread: &Unread) -> Result<(), Fault>
 pub(crate) fn each_fact(
     calls: &[Call],
     unasked: &Unasked,
+    strands: &[Strand],
     unread: &[Unread],
     give: &mut impl FnMut(Fact) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     for call in calls {
         each_of(call, give)?;
+    }
+    for one in strands {
+        for root in one.every_root().each() {
+            give(strand(one.id(), Some(root), None))?;
+        }
+        for own in one.every_own().each() {
+            give(strand(one.id(), None, Some(own)))?;
+        }
     }
     for (tool_call, of) in unasked.tool_calls() {
         for (hash, how) in each_made(of) {
@@ -415,6 +546,12 @@ pub(crate) fn each_fact(
         }
         for one in of.everywhere_asked().each() {
             give(asked_in(tool_call, one))?;
+        }
+        for one in of.every_strand().each() {
+            give(asked_on(tool_call, one))?;
+        }
+        for name in of.every_name().each() {
+            give(did(tool_call, Did::KnownAs(name)))?;
         }
         for tool in of.every_tool().each() {
             give(did(tool_call, Did::IsOf(tool)))?;
@@ -434,6 +571,9 @@ fn each_of(call: &Call, give: &mut impl FnMut(Fact) -> Result<(), Fault>) -> Res
     let id = call.id();
     for one in call.statements() {
         give(statement(id, one))?;
+    }
+    for one in call.every_strand().each() {
+        give(made_on(id, one.as_ref()))?;
     }
     for (of, answers) in call.every_answer() {
         for one in answers.each() {
@@ -569,18 +709,48 @@ fn asked_in(id: &ToolCallId, asked: &AskedIn) -> Fact {
     }
 }
 
+/// One thing that is told of a strand.
+fn strand(id: &StrandId, root: Option<&SessionId>, own: Option<&SessionId>) -> Fact {
+    Fact::Strand {
+        strand: id.to_string(),
+        root: maybe_text(root),
+        own: maybe_text(own),
+    }
+}
+
+/// The strand and the go of it a call was made on, or that none was named.
+fn made_on(call: &CallId, on: Option<&OnStrand>) -> Fact {
+    Fact::MadeOn {
+        call: call.to_string(),
+        strand: maybe_text(on.map(|on| &on.strand)),
+        turn: maybe_text(on.map(|on| &on.turn)),
+    }
+}
+
+/// Where a tool call was asked for, by a strand.
+fn asked_on(id: &ToolCallId, asked: &AskedOn) -> Fact {
+    Fact::AskedOn {
+        tool_call: id.to_string(),
+        strand: asked.on.strand.to_string(),
+        turn: asked.on.turn.to_string(),
+        client: maybe_text(asked.client.as_ref()),
+    }
+}
+
 /// One thing that is told of a tool call.
 enum Did<'a> {
     IsOf(&'a ToolName),
     WorkedOn(&'a WorkPlace),
     Sent(&'a AgentId),
+    KnownAs(&'a ToolCallId),
 }
 
 fn did(id: &ToolCallId, did: Did) -> Fact {
-    let (tool, place, to) = match did {
-        Did::IsOf(tool) => (Some(tool), None, None),
-        Did::WorkedOn(place) => (None, Some(place), None),
-        Did::Sent(to) => (None, None, Some(to)),
+    let (tool, place, to, name) = match did {
+        Did::IsOf(tool) => (Some(tool), None, None, None),
+        Did::WorkedOn(place) => (None, Some(place), None, None),
+        Did::Sent(to) => (None, None, Some(to), None),
+        Did::KnownAs(name) => (None, None, None, Some(name)),
     };
     Fact::AskedDid {
         tool_call: id.to_string(),
@@ -588,6 +758,7 @@ fn did(id: &ToolCallId, did: Did) -> Fact {
         worktree: maybe_text(place.and_then(worktree_of)),
         repo: maybe_text(place.and_then(WorkPlace::repo)),
         sent_to: maybe_text(to),
+        known_as: maybe_text(name),
     }
 }
 
@@ -828,7 +999,7 @@ fn said<T>(
 type Tell = fn(&mut Call, &Row) -> Result<(), Fault>;
 
 /// Each table with the columns that are read of it.
-const TABLES: [(&str, Tell); 11] = [
+const TABLES: [(&str, Tell); 12] = [
     (
         "path, session, agent, agent_name, prompt, model, purpose, at_unix_nanos, reported_cost, \
          input, output, cache_read, cache_write, five_minutes, one_hour FROM statement",
@@ -846,6 +1017,16 @@ const TABLES: [(&str, Tell); 11] = [
             says(call, row, Some(client))
         },
     ),
+    ("strand, turn FROM made_on", |call, row| {
+        let strand = maybe(row.get::<_, Option<String>>(1)?, StrandId::kept)?;
+        let turn = maybe(row.get::<_, Option<String>>(2)?, TurnId::kept)?;
+        call.made_on(match (strand, turn) {
+            (Some(strand), Some(turn)) => Some(OnStrand { strand, turn }),
+            (None, None) => None,
+            (..) => return Err(no("strand of a call")(&"it has a strand or a go, not both")),
+        });
+        Ok(())
+    }),
     ("session, agent, turn FROM in_turn", |call, row| {
         let of = AgentKey {
             session: word(row.get::<_, String>(1)?, SessionId::kept)?,

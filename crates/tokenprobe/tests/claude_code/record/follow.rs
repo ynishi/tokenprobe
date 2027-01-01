@@ -51,7 +51,7 @@ impl Home {
     }
 
     fn records(&self) -> Records {
-        Records::below(Agent::ClaudeCode, self.0.clone())
+        Records::below(Recorded::ClaudeCode, self.0.clone())
     }
 
     /// Where the record of an agent is, or that of the session.
@@ -73,7 +73,7 @@ impl Home {
     }
 
     fn found(&self, agent: Option<&str>) -> Found {
-        let looked = self.records().of(Agent::ClaudeCode, &session(SESSION));
+        let looked = self.records().of(Recorded::ClaudeCode, &session(SESSION));
         assert!(looked.refused.is_empty(), "{:?}", looked.refused);
         let is_it = |found: &Found| found.of.run.as_ref().map(AgentId::as_str) == agent;
         looked.found.into_iter().find(is_it).expect("it is found")
@@ -398,7 +398,7 @@ fn a_record_named_for_an_id_that_cannot_be_used_is_counted_and_not_found() {
     fs::write(run.join("agent-.meta.json"), "{}").expect("written");
     let mut records = home.records();
     for looked in [
-        records.of(Agent::ClaudeCode, &session(SESSION)),
+        records.of(Recorded::ClaudeCode, &session(SESSION)),
         records.all(),
     ] {
         assert_eq!(looked.found.len(), 1);
@@ -566,7 +566,7 @@ fn only_a_session_named_by_a_uuid_is_looked_for_and_no_symlink_is_followed() {
         // As long as a UUID.
         "../../../../../../../../../../../etc",
     ] {
-        let looked = records.of(Agent::ClaudeCode, &session(id));
+        let looked = records.of(Recorded::ClaudeCode, &session(id));
         assert!(looked.found.is_empty() && looked.refused.is_empty(), "{id}");
     }
     assert_eq!(records.all().found.len(), 1);
@@ -577,7 +577,7 @@ fn only_a_session_named_by_a_uuid_is_looked_for_and_no_symlink_is_followed() {
         let link = home.project().join(format!("{LINKED}.jsonl"));
         symlink(home.0.join("outside.jsonl"), link).expect("linked");
         symlink(home.project(), home.0.join("projects/q")).expect("linked");
-        let linked = records.of(Agent::ClaudeCode, &session(LINKED));
+        let linked = records.of(Recorded::ClaudeCode, &session(LINKED));
         assert!(linked.found.is_empty());
         assert_eq!(records.all().found.len(), 1);
     }
@@ -585,7 +585,7 @@ fn only_a_session_named_by_a_uuid_is_looked_for_and_no_symlink_is_followed() {
 
 #[test]
 fn a_directory_that_is_not_there_has_no_records_and_is_no_failure() {
-    let looked = Records::below(Agent::ClaudeCode, fresh("nowhere").join("gone")).all();
+    let looked = Records::below(Recorded::ClaudeCode, fresh("nowhere").join("gone")).all();
     assert!(looked.found.is_empty() && looked.refused.is_empty());
 }
 

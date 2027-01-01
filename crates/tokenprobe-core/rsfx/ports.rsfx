@@ -23,6 +23,7 @@ use crate::domain::row::{Desk, Unwritten};
 use crate::domain::rules::Rules;
 use crate::domain::scope::Family;
 use crate::domain::seen::Sighting;
+use crate::domain::strand::Strand;
 use crate::domain::subagent::Subagent;
 use crate::domain::unkept::Unkept;
 use crate::domain::words::{CallId, ChartId, Digest, Moment, PromptId, SessionId, ToolCallId};
@@ -144,10 +145,13 @@ pub trait CallRepository {
     fn held(&self, ids: &BTreeSet<CallId>) -> Result<Vec<Call>, RepositoryFailed>;
     /// Joins these to what is held, all or none. `read_since` names inputs that could not be read once
     /// and were read now: that they were stays, whatever is told of them later.
-    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, unread: Vec<Unread>, read_since: BTreeSet<Digest>, seen: BTreeSet<Sighting>) -> Result<(), RepositoryFailed>;
+    fn take(&mut self, calls: Vec<Call>, unasked: Unasked, strands: Vec<Strand>, unread: Vec<Unread>, read_since: BTreeSet<Digest>, seen: BTreeSet<Sighting>) -> Result<(), RepositoryFailed>;
+    /// The strands that are told to be of one of these sessions, or known by one.
+    fn strands(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Strand>, RepositoryFailed>;
     /// What was seen while the work of these sessions went on.
     fn seen_in(&self, sessions: &BTreeSet<SessionId>) -> Result<BTreeSet<Sighting>, RepositoryFailed>;
-    /// Every session a call is told in, or a tool call is told to have been asked for in.
+    /// Every session a call is told in, or a tool call is told to have been asked for in, and those
+    /// that strands name.
     fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
     /// The prompts a session itself made a call in at this moment or later, the one of the last call
     /// first. How many calls other sessions made costs nothing.
@@ -159,12 +163,14 @@ pub trait CallRepository {
     /// What one id ties: the sessions of a call that is told in more than one; those of a notice and
     /// of the calls and the runs that asked for the tool call it is about; and the sessions of all
     /// calls and runs that are said to have asked for one tool call, with those of the calls that no
-    /// path told of.
+    /// path told of. A strand ties the session all of it belongs to with its own, and a tool call
+    /// that was asked for on a strand is tied as one asked for in the sessions of the strand.
     fn shared(&self) -> Result<Vec<Family>, RepositoryFailed>;
     /// The calls told in these sessions.
     fn of_sessions(&self, sessions: &BTreeSet<SessionId>) -> Result<Vec<Call>, RepositoryFailed>;
-    /// What is told of the tool calls that a run of these sessions asked for, with where that was: but
-    /// for their commits, which `unasked` has. How many there are in other sessions costs nothing.
+    /// What is told of the tool calls that a run of these sessions asked for, with where that was, and
+    /// of those asked for on a strand of these sessions: but for their commits, which `unasked` has.
+    /// How many there are in other sessions costs nothing.
     fn asked_in(&self, sessions: &BTreeSet<SessionId>) -> Result<Unasked, RepositoryFailed>;
     /// The commits that are told of tool calls beside a call that asked for them. The call can be held.
     fn unasked(&self) -> Result<Unasked, RepositoryFailed>;

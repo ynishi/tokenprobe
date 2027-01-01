@@ -1,6 +1,7 @@
 //! What each part may know: the words of a provider are in its adapter alone, the rest of the
 //! program names a module of an adapter where it is listed and nowhere else, the store and each
-//! adapter name the core and themselves, and the crates depend on one another in one direction.
+//! adapter name the core and themselves, an adapter also what the adapters share, and the crates
+//! depend on one another in one direction.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -12,12 +13,13 @@ use serde_json::Value;
 const CLAUDE: &[&str] = &["claude_code"];
 const CODEX: &[&str] = &["codex"];
 const BOTH: &[&str] = &["claude_code", "codex"];
+const ANTIGRAVITY: &[&str] = &["antigravity"];
 
 /// Words an agent writes or reads, as they stand in the code of its adapter, each with the adapters
 /// it is of. The list is kept by hand and not made from the constants of the adapters, so that it is a
 /// check of its own: a word taken out of an adapter would else be looked for no more, and here the
 /// test fails.
-const WORDS: [(&str, &[&str]); 27] = [
+const WORDS: [(&str, &[&str]); 34] = [
     ("git_operation", CLAUDE),
     ("tool_use_result", CLAUDE),
     ("git_branch", CLAUDE),
@@ -47,6 +49,13 @@ const WORDS: [(&str, &[&str]); 27] = [
     ("\"codex\"", CODEX),
     ("\"/v1/hooks/codex\"", CODEX),
     ("approval_mode", CODEX),
+    ("antigravity.trajectory_id", ANTIGRAVITY),
+    ("antigravity.execution_id", ANTIGRAVITY),
+    ("antigravity.google/conversation_id", ANTIGRAVITY),
+    ("antigravity-client", ANTIGRAVITY),
+    ("\"antigravity\"", ANTIGRAVITY),
+    ("ANTIGRAVITY_OTEL_ENABLED", ANTIGRAVITY),
+    ("API_PROVIDER_GOOGLE_GEMINI", ANTIGRAVITY),
 ];
 
 /// The first four as the records have them. The code of the adapter names its fields otherwise, so
@@ -82,7 +91,7 @@ const ELSEWHERE: [(&str, &[&str]); 3] = [
 /// The modules of each adapter that what is outside of the adapters names, each with the files and
 /// directories of `src` that do. A module that is not listed is asked through `Agent`.
 type Named = [(&'static str, &'static [&'static str])];
-const NAMED: [(&str, &Named); 2] = [
+const NAMED: [(&str, &Named); 3] = [
     (
         "claude_code",
         &[
@@ -95,6 +104,7 @@ const NAMED: [(&str, &Named); 2] = [
         ],
     ),
     ("codex", &[("settings", &["setup/"])]),
+    ("antigravity", &[("settings", &["setup/"])]),
 ];
 
 /// Which crates of this repository each may depend on.
@@ -104,7 +114,17 @@ const MAY: [(&str, &[&str]); 2] = [
 ];
 
 /// The parts of the program that know no other part of it, by their directories.
-const ALONE: [&str; 3] = ["store", "adapters/claude_code", "adapters/codex"];
+const ALONE: [&str; 5] = [
+    "store",
+    "adapters/antigravity",
+    "adapters/claude_code",
+    "adapters/codex",
+    "adapters/wire",
+];
+
+/// The one of them that every adapter may name: it reads the forms they share and names none of
+/// them. No agent is its, so `NAMED` has no entry of it.
+const SHARED: &str = "crate::adapters::wire::";
 
 fn sources(below: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(below).unwrap() {
@@ -236,9 +256,11 @@ fn the_store_and_each_adapter_name_no_other_part_of_the_program() {
     let adapters = std::fs::read_dir(src.join("adapters")).unwrap();
     let adapters = adapters.filter(|entry| entry.as_ref().unwrap().file_name() != "mod.rs");
     assert_eq!(adapters.count(), ALONE.len() - 1, "one is not in ALONE");
-    assert_eq!(NAMED.len(), ALONE.len() - 1, "one is not in NAMED");
+    // Neither the store nor what the adapters share is an adapter.
+    assert_eq!(NAMED.len(), ALONE.len() - 2, "one is not in NAMED");
     for part in ALONE {
         let itself = format!("crate::{}", part.replace('/', "::"));
+        let may_share = part.starts_with("adapters/");
         let mut files = Vec::new();
         sources(&src.join(part), &mut files);
         assert!(!files.is_empty());
@@ -249,7 +271,12 @@ fn the_store_and_each_adapter_name_no_other_part_of_the_program() {
             for (at, _) in text.match_indices("crate::") {
                 let named = &text[at..];
                 let line = named.lines().next().unwrap();
-                assert!(named.starts_with(&itself), "{}: {line}", file.display());
+                let is_shared = may_share && named.starts_with(SHARED);
+                assert!(
+                    named.starts_with(&itself) || is_shared,
+                    "{}: {line}",
+                    file.display()
+                );
             }
         }
     }

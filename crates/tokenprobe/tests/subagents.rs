@@ -266,12 +266,14 @@ fn a_subagent_has_the_prompt_it_was_started_in_until_its_record_is_imported() {
     // The events tell of a call of it, with the prompt its session is in at that moment.
     let ledger = &shelf.ledger;
     let event = include_str!("fixtures/claude_code_events/nested_events.json");
-    let decoded = tokenprobe::adapters::claude_code::event::decode(
+    let parts = tokenprobe::adapters::decode_logs(
         event.as_bytes(),
         tokenprobe_core::domain::words::Moment::at(1),
     );
     let store = common::store(ledger);
-    intake::take(decoded.told, &mut store.calls(), &mut store.subagents()).unwrap();
+    for (_, decoded) in parts {
+        intake::take(decoded.told, &mut store.calls(), &mut store.subagents()).unwrap();
+    }
     let row = shelf
         .rows()
         .into_iter()

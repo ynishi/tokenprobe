@@ -248,6 +248,27 @@ facts! {
         worktree: Option<String>,
         repo: Option<String>,
         sent_to: Option<String>,
+        known_as: Option<String>,
+    }
+    /// One thing told of a strand: the session all of it is of, or the one the run has alone.
+    Strand = "strand" of Call {
+        strand: String,
+        root: Option<String>,
+        own: Option<String>,
+    }
+    /// The strand and the go of it a call was made on; neither of one that named none.
+    MadeOn = "made_on" of Call {
+        call: String,
+        strand: Option<String>,
+        turn: Option<String>,
+    }
+    /// The strand and the go of it a tool call was asked for on, where it is not said by which call.
+    /// It is of no one call.
+    AskedOn = "asked_on" of Call {
+        tool_call: String,
+        strand: String,
+        turn: String,
+        client: Option<String>,
     }
     /// The go of a run in which the instruction of a go of a subagent was given.
     GivenIn = "given_in" of Subagent {
@@ -340,6 +361,7 @@ pub(crate) mod samples {
             repo: worktree.as_ref().map(|_| text("repo")),
             worktree,
             sent_to,
+            known_as: None,
         };
         vec![
             (
@@ -569,6 +591,50 @@ pub(crate) mod samples {
             (did(some("Bash"), None, None), None),
             (did(None, some("tree"), None), None),
             (did(None, None, some("b")), None),
+            (
+                Fact::AskedDid {
+                    tool_call: text("t"),
+                    tool: None,
+                    worktree: None,
+                    repo: None,
+                    sent_to: None,
+                    known_as: some("k:1"),
+                },
+                None,
+            ),
+            (
+                Fact::Strand {
+                    strand: text("k"),
+                    root: some("r"),
+                    own: None,
+                },
+                None,
+            ),
+            (
+                Fact::Strand {
+                    strand: text("k"),
+                    root: None,
+                    own: some("s"),
+                },
+                None,
+            ),
+            (
+                Fact::MadeOn {
+                    call: text("c"),
+                    strand: some("k"),
+                    turn: some("e"),
+                },
+                None,
+            ),
+            (
+                Fact::AskedOn {
+                    tool_call: text("t"),
+                    strand: text("k"),
+                    turn: text("e"),
+                    client: some("other"),
+                },
+                None,
+            ),
             (
                 Fact::GivenIn {
                     session: text("s"),

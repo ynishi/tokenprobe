@@ -48,6 +48,10 @@ pub mod call;
 #[deps(words, told)]
 #[require_contracts]
 pub mod subagent;
+#[deps(words, told, call)]
+#[owns(Strand)]
+#[require_contracts]
+pub mod strand;
 #[deps(words, call, unkept)]
 #[require_contracts]
 pub mod price;
@@ -77,7 +81,7 @@ pub mod seen;
 #[require_contracts]
 pub mod scope;
 /// The prompt a call served. It alone may read what a line of a subagent says of a prompt.
-#[deps(words, evidence, label, call, subagent, scope)]
+#[deps(words, told, evidence, label, call, subagent, scope)]
 #[seal_fields(super::call::Whole::carried_prompt)]
 #[require_contracts]
 pub mod route;
@@ -90,6 +94,6 @@ pub mod aim;
 #[require_contracts]
 pub mod standing;
 /// The rows.
-#[deps(words, tag, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen)]
+#[deps(words, tag, told, evidence, chart, rules, label, call, price, group, provided, reading, ruling, scope, route, aim, standing, seen)]
 #[require_contracts]
 pub mod row;

@@ -30,9 +30,10 @@ use tokenprobe_core::domain::words::{AgentId, CallId, Model, NotAWord, SessionId
 use super::placement::Placement;
 use super::tied::{Tied, tied};
 use super::walk::{LineShape, Link, Start, line_id};
-use crate::adapters::claude_code::facts::{count, no_word};
-use crate::adapters::claude_code::json::{Member, Obj, opens_an_object};
+use crate::adapters::claude_code::facts::count;
 use crate::adapters::claude_code::time::parse_time;
+use crate::adapters::wire::json::{Member, Obj, opens_an_object};
+use crate::adapters::wire::otlp::no_word;
 
 /// What every line is read for: its place in the chain of lines, and the shape that tells, in the
 /// file of a subagent, the instruction a call answers (ADR-149).
