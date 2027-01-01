@@ -257,11 +257,13 @@
 //!
 //! When `listen` or `mcp` starts and once a day while they run, one of them connects to the releases
 //! of tokenprobe on GitHub (`github.com`, and where it leads on to) and looks for a later version;
-//! `tokenprobe update` does so when it is run. The request names tokenprobe and its version, and
-//! nothing of the ledger or of the user. GitHub sees what it sees of every download, such as the
-//! address it comes from. A version that is fetched is used only when the list of its release is
-//! signed by a key that this program holds, and the file is the one of that list. `tokenprobe update
-//! --off` ends what is done by itself, and a build from source does none of it.
+//! `tokenprobe update` does so when it is run. After an update of a program that the installer did not
+//! put in place, `listen` does so once more without waiting for the day, as long as what is known is
+//! of another version. The request names tokenprobe and its version, and nothing of the ledger or of
+//! the user. GitHub sees what it sees of every download, such as the address it comes from. A version
+//! that is fetched is used only when the list of its release is signed by a key that this program
+//! holds, and the file is the one of that list. `tokenprobe update --off` ends what is done by itself,
+//! and a build from source does none of it.
 //!
 //! The environment is read for the place of the ledger, by `rows`, `spans`, `fields`, `listen` and
 //! `import` for that of the settings (`XDG_CONFIG_HOME`, else the home directory), by `listen` to

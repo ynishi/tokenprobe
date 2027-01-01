@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798818821827,
+  "expires": null,
+  "frame": [
+    {
+      "address": "fcabf85b6b2e3e8452a1d7b4ef5d7af435a42f00",
+      "hash": "sha256:25b766f94df7c1c5bb60c913888d2b6c82ed1881e9b6b050c96d7177a6645c9f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac1f6cd6db9"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2d1f4-f7a6-7137-acef-99f99ce1e267",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #277. The maintainer asked on 2027-01-01 to have the notice of another version put right and released. Reviewed by an agent that did not write it, and its findings put right",
+  "revision": "54138b2681c843aa83ea6e7be16cb83d98ba1940",
+  "seen": "sha256:260d134ad2fdde55fc4f31ca41ee1d86cd25e3dddf067658a1253a315247ef8e",
+  "seen_address": "c1337bfbee5759f5d4392fb142f7887cbe4bf727",
+  "subject": "01a2d1e7-463a-776d-99ff-f566846eaafd",
+  "v": 1,
+  "verb": "approve"
+}
