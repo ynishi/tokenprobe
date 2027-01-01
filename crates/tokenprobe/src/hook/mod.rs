@@ -1,8 +1,12 @@
-//! `hook`: what Claude Code runs at its events, so that its agent labels every message. The
-//! settings name it (`setup`); it reads one event on standard input and answers on standard output.
+//! `hook`: what Claude Code and Codex run at their events, so that their agent labels every
+//! message. The settings name it (`setup`), with whose it is (`--for`); it reads one event on
+//! standard input and answers on standard output.
 //!
 //! ```text
 //! the input ─> one event
+//!   a tool call about to run, or an end, of Codex ─> its ids and its directory ─> `listen`; no answer
+//!              └─ one that lacks what tells a place ─> the name of the member ─> `listen`, which
+//!                 counts it, and a line on standard error; no answer
 //!   a prompt ────> the accounts offered ─> the agent: "this has no label yet"
 //!              ├─> the prompts before it ─> the agent: "these have no account either"
 //!              └─> is `listen` there? ───> the user: what is lost, and what to run
@@ -25,9 +29,11 @@
 //! A label that is given so is an estimate: the work is over by then. How long the user waits hangs on
 //! the calls of the session, and not on those of others.
 //!
-//! What is read of the input is what [`crate::adapters::claude_code::hook`] says: no prompt, no result of a
-//! tool and no path. What is kept is ids alone: the prompt a subagent began in, and what a tool call
-//! that gave a label was made in. How `listen` is asked for is in `listen::who`.
+//! What is read of the input is what the module of the agent says: no prompt and no result of a tool.
+//! What is kept is ids alone: the prompt a subagent began in, and what a tool call that gave a label
+//! was made in. A directory is read of a hook of a place alone, sent to `listen` and not kept; for one
+//! no file of the ledger is opened, and what cannot be sent is not written there instead. How `listen`
+//! is asked for, and sent to, is in `listen::who`.
 //!
 //! The hook always exits with success and never drops a message. What it could not do (an input it
 //! cannot take, a file of the store it cannot read) is a line on standard error; the rest of the
@@ -42,19 +48,15 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::adapters;
-use crate::adapters::claude_code::hook::{
-    ATTENDED, Answer, Happened, Input, Labelled, On, ToAgent, Within,
-};
-use crate::adapters::claude_code::settings::wanted::{Wanted, Work};
+use crate::adapters::{self, Agent, Answer, Happened, Heard, Input, Labelled, On, ToAgent, Within};
+use crate::labelling::{Labelling, Work};
 use crate::store::Store;
 use tokenprobe_core::app::{intake, label, rows};
 use tokenprobe_core::domain::chart::Account;
 use tokenprobe_core::domain::words::{Moment, PromptId};
 use tokenprobe_core::ports::Clock;
 
-use crate::listen::who;
-use crate::setup;
+use crate::listen::{program, who};
 use crate::system::SystemClock;
 
 /// How long the lock of a file is waited for: the user waits as long.
@@ -68,9 +70,11 @@ const LAST: usize = 3;
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
-/// Answers the event on standard input. Nothing that fails here fails the command.
-pub fn run(ledger: Result<PathBuf, Box<dyn Error>>, port: u16) {
-    or_said(ledger.and_then(|ledger| hooked(&ledger, port, io::stdin().lock(), io::stdout())));
+/// Answers the event of `agent` on standard input. Nothing that fails here fails the command.
+pub fn run(ledger: Result<PathBuf, Box<dyn Error>>, port: u16, agent: Agent) {
+    let done =
+        ledger.and_then(|ledger| hooked(&ledger, port, agent, io::stdin().lock(), io::stdout()));
+    or_said(done);
 }
 
 /// What was done; a failure is said, and there is nothing then.
@@ -85,10 +89,38 @@ fn or_said<T>(done: Outcome<T>) -> Option<T> {
     }
 }
 
-fn hooked(ledger: &Path, port: u16, mut from: impl Read, mut to: impl Write) -> Outcome<()> {
+fn hooked(
+    ledger: &Path,
+    port: u16,
+    agent: Agent,
+    mut from: impl Read,
+    mut to: impl Write,
+) -> Outcome<()> {
     let mut text = String::new();
     from.read_to_string(&mut text)?;
-    let input = Input::read(&text)?;
+    let input = match agent.heard(&text)? {
+        Heard::Event(input) => input,
+        // Run at every tool call: neither the ledger nor a chart is read for it.
+        Heard::Place(body) => {
+            let sent = who::send(port, agent.place_path(), &body);
+            return sent.map_err(|why| {
+                format!("`listen` did not answer that it took the place: {why}").into()
+            });
+        }
+        // Codex shows no one what a hook that succeeds says, so `listen` is told as well.
+        Heard::UnreadPlace { lacks, body } => {
+            let said = format!(
+                "no place is told: `{lacks}` of the input is missing or cannot be used, at a hook of \
+                 a place"
+            );
+            return Err(match who::send(port, agent.place_path(), &body) {
+                Ok(()) => said.into(),
+                Err(why) => {
+                    format!("{said}; `listen` did not answer that it took that: {why}").into()
+                }
+            });
+        }
+    };
     if input.happened == Happened::Other {
         return Ok(());
     }
@@ -100,27 +132,38 @@ fn hooked(ledger: &Path, port: u16, mut from: impl Read, mut to: impl Write) -> 
     }
     let hook = Hook {
         store: Store::of(ledger, LOCK_WAIT),
-        wanted: or_said(setup::wanted(ledger, port)),
+        labelling: or_said(labelling(ledger)),
         port,
+        agent,
     };
-    let attended = attended(std::env::var_os(ATTENDED.0).as_deref());
-    if let Some(answer) = hook.answer(&input, attended).written()? {
+    let (variable, set) = adapters::ATTENDED;
+    let attended = attended(std::env::var_os(variable).as_deref(), set);
+    if let Some(answer) = agent.written(&hook.answer(&input, attended))? {
         writeln!(to, "{answer}")?;
     }
     Ok(())
 }
 
+/// The program as it was started and the ledger, to name the commands of.
+fn labelling(ledger: &Path) -> Outcome<Labelling> {
+    let program = program::started()?;
+    let ledger = std::path::absolute(ledger)?;
+    Ok(Labelling::of(&program, &ledger)?)
+}
+
 /// Whether a person is there, by what the variable of Claude Code holds.
-fn attended(held: Option<&OsStr>) -> bool {
-    held.is_some_and(|held| held == ATTENDED.1)
+fn attended(held: Option<&OsStr>, set: &str) -> bool {
+    held.is_some_and(|held| held == set)
 }
 
 /// What an event is answered with.
 struct Hook {
     store: Store,
     /// None when a path is no text: then no command can be named.
-    wanted: Option<Wanted>,
+    labelling: Option<Labelling>,
     port: u16,
+    /// Whose agent is told.
+    agent: Agent,
 }
 
 impl Hook {
@@ -131,7 +174,7 @@ impl Hook {
                 agent: self.accounts().map(|accounts| {
                     let command = self.command(prompt.map(Work::Prompt));
                     let before = self.before(input);
-                    let text = say::of_a_prompt(command.as_deref(), &before, &accounts);
+                    let text = say::of_a_prompt(self.agent, command.as_deref(), &before, &accounts);
                     ToAgent::Tell(On::Prompt, text)
                 }),
                 user: self.notice(),
@@ -143,7 +186,7 @@ impl Hook {
                 }
                 to_agent(self.accounts().map(|accounts| {
                     let command = self.command(agent.as_ref().map(Work::Agent));
-                    let text = say::of_a_subagent(command.as_deref(), &accounts);
+                    let text = say::of_a_subagent(self.agent, command.as_deref(), &accounts);
                     ToAgent::Tell(On::SubagentStart, text)
                 }))
             }
@@ -182,7 +225,7 @@ impl Hook {
     /// gives it one. None where no command can be named: the tool labels the prompt it is called in.
     /// What `listen` received and is not in the calls yet is left for the next message.
     fn before(&self, input: &Input) -> Vec<(PromptId, String)> {
-        let (Some(session), Some(wanted)) = (&input.session, &self.wanted) else {
+        let (Some(session), Some(labelling)) = (&input.session, &self.labelling) else {
             return Vec::new();
         };
         let found = || -> Outcome<Vec<PromptId>> {
@@ -200,7 +243,7 @@ impl Hook {
         };
         let prompts = or_said(found()).unwrap_or_default().into_iter();
         let with_command = |prompt: PromptId| {
-            let command = wanted.label_command(Work::Earlier(&prompt));
+            let command = labelling.label_command(Work::Earlier(&prompt));
             (prompt, command)
         };
         prompts.map(with_command).collect()
@@ -217,12 +260,15 @@ impl Hook {
 
     /// The command that gives this work its label, up to the name of the account.
     fn command(&self, work: Option<Work<'_>>) -> Option<String> {
-        Some(self.wanted.as_ref()?.label_command(work?))
+        Some(self.labelling.as_ref()?.label_command(work?))
     }
 
     /// What to tell the user when nothing receives the events.
     fn notice(&self) -> Option<String> {
-        let line = &self.wanted.as_ref()?.line;
+        if !self.agent.loses_what_is_not_received() {
+            return None;
+        }
+        let line = self.labelling.as_ref()?.line();
         let answered = who::ask(self.port, self.store.path());
         who::notice(answered, self.port, line).map(|text| format!("tokenprobe: {text}"))
     }

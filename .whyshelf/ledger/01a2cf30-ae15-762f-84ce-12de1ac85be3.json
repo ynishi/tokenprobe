@@ -1,0 +1,85 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798772402942,
+  "expires": null,
+  "frame": [
+    {
+      "address": "7f91ec84cfd32a8cdd1f92a532e5f30bcf8f278c",
+      "hash": "sha256:d9f5b6a2fc6c2bbb15d5387817bed6bf3341b99b8559eb8c7f9769ecaf7254d2",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac542fb6a98"
+    },
+    {
+      "address": "b7684c1b348c38d5192b7b8cc65368c02cee1c68",
+      "hash": "sha256:0cdda4da989cbbd42148872bbf89de5ba9331725739d7e06877a6d198b0f0df5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "57"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a28fb6-ff0e-72ad-b87d-cb104ebce11a"
+    },
+    {
+      "address": "62e2a3f64607a3ec3e0ac3a78a0b290d84ef13a8",
+      "hash": "sha256:7e143dc74c166e5b552f788f613ad07d23dff5c2e8fb3ddb399e349a855e8670",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "70"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c177-e9a6-72eb-ba36-8579b88244f2"
+    },
+    {
+      "address": "776622499b12aebbf808108c934e435af63bd9d0",
+      "hash": "sha256:66304238528365a1dc9a0399f8aab26fd29e8a52946d06de3b02d0ac106c7794",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "72"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2c5a6-45e3-7463-8659-47b5cfff8014"
+    }
+  ],
+  "id": "01a2cf30-ae15-762f-84ce-12de1ac85be3",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Reviewed by an agent that did not write it, its findings put right, and the hooks seen at work with the client itself",
+  "revision": "870c3e4413df94b0a62f004b7a86466f4ed6c3ef",
+  "seen": "sha256:cc2d548f0457dc98316356b9a9b5b147a38baeb46f4f20fecf5aafbb1397e711",
+  "seen_address": "06b9f46bff971d1e6358434d1adf54f82af2b7fa",
+  "subject": "01a2cebe-4030-71e6-9bf4-2183c90e1a24",
+  "v": 1,
+  "verb": "approve"
+}

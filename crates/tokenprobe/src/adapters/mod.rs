@@ -22,6 +22,8 @@
 //! module for them. An adapter gives what it knows by its own types, and the types that are the
 //! same for all are made of them here. Which agent is meant is said here alone:
 //!
+//! - whose a hook is: the command `hook` is told it (`--for`, by [`Agent::typed`]), and `listen` knows
+//!   it by the path ([`Agent::place_path`]);
 //! - whose a delivery of the log export is: [`OF_LOGS`], which [`decode_logs`] reads;
 //! - whose a call of the ledger is: [`agent_of`], by the client kept with it;
 //! - whose a record is that `import` is given: [`Agent::of_first_line`];
@@ -34,11 +36,11 @@
 //! It gets a module here and a line in the list of [`Agent`]. The build then stops at every `match`
 //! on an agent. It does not stop at [`agent_of`] and [`Agent::of_first_line`], which tell the agents
 //! apart and so have to be told of the new one. An agent whose sessions `import` and `listen` read
-//! says where its records are ([`Kept`]) and what a line means ([`Reading`]). What an agent does not
-//! have is no value here ([`Agent::place_path`], [`Agent::notice`]), so that nothing of another is
-//! given in its place. The build does not stop either at what names a module by itself: the setup,
-//! the command `hook`, and what takes the text of a time, the names of the repositories or those of
-//! the MCP server and its tool. These have to be looked for; the test of the borders lists them.
+//! says where its records are ([`Kept`]) and what a line means ([`Reading`]), and one that has
+//! hooks what is heard of them ([`Agent::heard`]), how it is answered ([`Agent::written`]) and what
+//! they say of a place ([`Agent::notice`]). The build does not stop at what names a module by
+//! itself: the setup, `labelling`, and what takes the text of a time or the names of the
+//! repositories. These have to be looked for; the test of the borders lists them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -52,15 +54,18 @@ use tokenprobe_core::domain::words::{
     AgentId, ClientName, Moment, Purpose, SessionId, WorktreeName,
 };
 
-use self::claude_code::{event, provider, record, settings, stand, time};
-use self::codex::{files, provider as codex_provider, record as codex_record};
+use self::claude_code::{event, hook, provider, record, settings, stand, time};
+use self::codex::{files, hook as codex_hook, provider as codex_provider, record as codex_record};
+use crate::labelling;
 
 pub mod claude_code;
 pub mod codex;
 
 pub use claude_code::event::Decoded;
 pub use claude_code::facts::{UnreadBefore, Unused};
-pub use claude_code::hook::NotAnInput;
+pub use claude_code::hook::{
+    ATTENDED, Answer, Happened, Input, Labelled, NotAnInput, On, ToAgent, Within,
+};
 pub use claude_code::record::{Listed, SourceError, Unopened, UnreadAt};
 pub use claude_code::repos::Repos;
 pub use claude_code::stand::Noticed;
@@ -68,7 +73,7 @@ pub use codex::files::RecordName;
 
 /// Declares the agents from one list, so that [`Agent::ALL`] cannot lack one.
 macro_rules! agents {
-    ($($(#[$doc:meta])* $agent:ident,)+) => {
+    ($($(#[$doc:meta])* $agent:ident = ($typed:expr, $title:literal),)+) => {
         /// An agent whose work is labelled.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum Agent {
@@ -78,15 +83,29 @@ macro_rules! agents {
         impl Agent {
             /// Every one.
             pub const ALL: [Agent; [$(Agent::$agent),+].len()] = [$(Agent::$agent),+];
+
+            /// What a user types to name it, after `--for`.
+            pub fn typed(self) -> &'static str {
+                match self {
+                    $(Agent::$agent => $typed,)+
+                }
+            }
+
+            /// What it is called where the values of `--for` are listed.
+            pub fn title(self) -> &'static str {
+                match self {
+                    $(Agent::$agent => $title,)+
+                }
+            }
         }
     };
 }
 
 agents! {
     /// Claude Code.
-    ClaudeCode,
+    ClaudeCode = ("claude-code", "Claude Code"),
     /// Codex.
-    Codex,
+    Codex = (codex_provider::CLIENT, "Codex"),
 }
 
 /// Whose events come to the path of the log export. Of the agents here Claude Code alone is read by
@@ -194,20 +213,96 @@ impl Agent {
         }
     }
 
-    /// The path its hooks of a place are sent to. None when it has no such hook.
-    pub fn place_path(self) -> Option<&'static str> {
+    /// The path its hooks of a place are sent to.
+    pub fn place_path(self) -> &'static str {
         match self {
-            Agent::ClaudeCode => Some(stand::PATH),
-            Agent::Codex => None,
+            Agent::ClaudeCode => stand::PATH,
+            Agent::Codex => codex_hook::PATH,
         }
     }
 
-    /// Reads the input of a hook of a place: none in it for a hook that tells of no place. None when
-    /// the agent has no such hook.
-    pub fn notice(self, body: &[u8]) -> Option<Result<Option<Noticed>, NotAnInput>> {
+    /// Reads what came to that path: none in it for a hook that tells of no place. Refused for one
+    /// that cannot be read, which `listen` counts.
+    pub fn notice(self, body: &[u8]) -> Result<Option<Noticed>, NotAnInput> {
         match self {
-            Agent::ClaudeCode => Some(stand::read(body)),
-            Agent::Codex => None,
+            Agent::ClaudeCode => stand::read(body),
+            // The command `hook` sends what tells of a place, or that it could not read one.
+            Agent::Codex => {
+                let seen = codex_hook::Sent::read(body).map_err(|_| NotAnInput)?;
+                Noticed::at(seen.session, seen.look, seen.directory).map(Some)
+            }
+        }
+    }
+
+    /// Reads the input of a hook that runs a command.
+    pub fn heard(self, input: &str) -> Result<Heard, NotAnInput> {
+        match self {
+            Agent::ClaudeCode => {
+                let label = settings::wanted::label_tool(labelling::SERVER, labelling::LABEL);
+                Input::read(input, &label).map(Heard::Event)
+            }
+            Agent::Codex => {
+                let heard = codex_hook::heard(input).map_err(|_| NotAnInput)?;
+                // A value of texts alone is always written.
+                let body = |sent: codex_hook::Sent| sent.written().map_err(|_| NotAnInput);
+                let (happened, prompt) = match heard.happened {
+                    codex_hook::Happened::Prompt(prompt) => (Happened::Prompt, prompt),
+                    codex_hook::Happened::SubagentStart { agent } => {
+                        (Happened::SubagentStart { agent }, None)
+                    }
+                    codex_hook::Happened::Place(place) => {
+                        return body(codex_hook::Sent::Place(place)).map(Heard::Place);
+                    }
+                    codex_hook::Happened::Unread(member) => {
+                        let body = body(codex_hook::Sent::Unread(member))?;
+                        let lacks = member.name();
+                        return Ok(Heard::UnreadPlace { lacks, body });
+                    }
+                    codex_hook::Happened::Other => (Happened::Other, None),
+                };
+                Ok(Heard::Event(Input {
+                    session: heard.session,
+                    prompt,
+                    happened,
+                    unused: heard.unused,
+                }))
+            }
+        }
+    }
+
+    /// The answer to a hook as it reads it; none when there is nothing to say to it.
+    pub fn written(self, answer: &Answer) -> Result<Option<Value>, serde_json::Error> {
+        match self {
+            Agent::ClaudeCode => answer.written(),
+            Agent::Codex => {
+                let told = match &answer.agent {
+                    Some(ToAgent::Tell(On::Prompt, text)) => Some((codex_hook::On::Prompt, text)),
+                    Some(ToAgent::Tell(On::SubagentStart, text)) => {
+                        Some((codex_hook::On::SubagentStart, text))
+                    }
+                    // Nothing of a hook of its is asked for after a tool call or at a stop.
+                    Some(ToAgent::Tell(On::ToolDone, _) | ToAgent::Hold(_)) | None => None,
+                };
+                let told = told.map(|(on, text)| codex_hook::told_to_agent(on, text));
+                told.map(serde_json::to_value).transpose()
+            }
+        }
+    }
+
+    /// Whether it takes a context of this length from a hook as it is.
+    pub fn takes(self, text: &str) -> bool {
+        match self {
+            Agent::ClaudeCode => text.chars().count() <= hook::LIMIT,
+            Agent::Codex => text.len() <= codex_hook::LIMIT,
+        }
+    }
+
+    /// Whether what it sends while `listen` does not run is lost, so that the user is told. What
+    /// `listen` reads of the records it reads at its next start.
+    pub fn loses_what_is_not_received(self) -> bool {
+        match self {
+            Agent::ClaudeCode => true,
+            Agent::Codex => false,
         }
     }
 
@@ -238,6 +333,22 @@ pub fn names_no_type(word: &str) -> bool {
         Agent::ClaudeCode => provider::names_no_type(word),
         Agent::Codex => false,
     })
+}
+
+/// What a hook that runs a command says.
+pub enum Heard {
+    /// An event to answer.
+    Event(Input),
+    /// What `listen` is sent of a place, at [`Agent::place_path`]. The agent is answered nothing.
+    Place(Vec<u8>),
+    /// A hook of a place that lacks what tells one. The agent is answered nothing.
+    UnreadPlace {
+        /// The name of the member that is missing or cannot be used: a word of the code of the
+        /// adapter, and nothing of the input.
+        lacks: &'static str,
+        /// What `listen` is sent of it, at [`Agent::place_path`], for it to count it.
+        body: Vec<u8>,
+    },
 }
 
 /// What a request to the MCP server says of its tool call.

@@ -1,12 +1,13 @@
 //! `setup`: what Claude Code is to be set to, so that it sends its events to `listen`, has the
 //! tool `label`, lets the agent use it without asking, has its agent label every message
 //! (`hook`), and tells `listen` by hooks of the type `http` where each tool call runs and where a
-//! run ends.
+//! run ends. With `--for codex`, the same for Codex, written out alone.
 //!
 //! ```text
 //! setup ────────────> wanted ─> written out (show); nothing is changed
 //! setup install ────> wanted + what is there ─> shown, asked ─> changed ─> is `listen` there?
 //! setup uninstall ──> what was recorded ─> shown, asked ─> taken out
+//! setup --for codex ─> the names, the commands ─> written out (show); nothing is changed
 //! ```
 //!
 //! | module | holds |
@@ -15,7 +16,7 @@
 //! | `install` | `install` and `uninstall`, and the record of what was put in |
 //!
 //! The values to set, the settings file and the MCP server as Claude Code has it are in
-//! [`crate::adapters::claude_code::settings`].
+//! [`crate::adapters::claude_code::settings`]; those of Codex in [`crate::adapters::codex::settings`].
 
 mod install;
 mod show;
@@ -23,9 +24,11 @@ mod show;
 use std::error::Error;
 use std::path::Path;
 
-use crate::adapters::claude_code::settings::wanted::Wanted;
+use crate::adapters::Agent;
+use crate::adapters::claude_code::settings::wanted::{Given, Wanted};
 use clap::Subcommand;
 
+use crate::labelling::{LABEL, Labelling, SERVER};
 use crate::{listen, system};
 
 /// What `setup` is to do beside writing what to set.
@@ -46,8 +49,27 @@ pub enum Action {
     },
 }
 
-/// Writes, puts in or takes out the settings for a ledger and a port.
-pub fn run(ledger: &Path, port: u16, action: Option<Action>) -> Result<(), Box<dyn Error>> {
+/// Writes, puts in or takes out the settings of `agent` for a ledger and a port.
+pub fn run(
+    ledger: &Path,
+    port: u16,
+    agent: Agent,
+    action: Option<Action>,
+) -> Result<(), Box<dyn Error>> {
+    match agent {
+        Agent::ClaudeCode => of_claude_code(ledger, port, action),
+        Agent::Codex => match action {
+            None => show::of_codex(&labelling(ledger)?, port),
+            Some(Action::Install { .. } | Action::Uninstall { .. }) => Err(
+                "`setup install` and `setup uninstall` are not there for Codex yet: \
+                 `tokenprobe setup --for codex` writes what to set, and how to undo it"
+                    .into(),
+            ),
+        },
+    }
+}
+
+fn of_claude_code(ledger: &Path, port: u16, action: Option<Action>) -> Result<(), Box<dyn Error>> {
     let wanted = wanted(ledger, port)?;
     match action {
         None => show::run(&wanted, port),
@@ -61,15 +83,23 @@ pub fn run(ledger: &Path, port: u16, action: Option<Action>) -> Result<(), Box<d
     }
 }
 
-/// What is wanted for this program, a ledger and a port. The program is named by the path it was
-/// started by, a link as it is, so that what is set goes on to name it after an update.
-pub fn wanted(ledger: &Path, port: u16) -> Result<Wanted, Box<dyn Error>> {
+/// This program and a ledger. The program is named by the path it was started by, a link as it is,
+/// so that what is set goes on to name it after an update.
+fn labelling(ledger: &Path) -> Result<Labelling, Box<dyn Error>> {
     let program = listen::program::started()?;
     let ledger = std::path::absolute(ledger)?;
-    Ok(Wanted::of(
-        &program,
-        &ledger,
-        &listen::endpoint(port),
-        port,
-    )?)
+    Ok(Labelling::of(&program, &ledger)?)
+}
+
+/// What is wanted in Claude Code for this program, a ledger and a port.
+fn wanted(ledger: &Path, port: u16) -> Result<Wanted, Box<dyn Error>> {
+    let labelling = labelling(ledger)?;
+    let given = Given {
+        name: SERVER,
+        tool: LABEL,
+        server: labelling.server(),
+        line: labelling.line().to_string(),
+        command: labelling.command(),
+    };
+    Ok(Wanted::of(given, &listen::endpoint(port), port))
 }

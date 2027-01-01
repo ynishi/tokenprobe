@@ -11,21 +11,22 @@ use serde_json::Value;
 /// The directories of the adapters, in `src/adapters`.
 const CLAUDE: &[&str] = &["claude_code"];
 const CODEX: &[&str] = &["codex"];
+const BOTH: &[&str] = &["claude_code", "codex"];
 
 /// Words an agent writes or reads, as they stand in the code of its adapter, each with the adapters
 /// it is of. The list is kept by hand and not made from the constants of the adapters, so that it is a
 /// check of its own: a word taken out of an adapter would else be looked for no more, and here the
 /// test fails.
-const WORDS: [(&str, &[&str]); 25] = [
+const WORDS: [(&str, &[&str]); 27] = [
     ("git_operation", CLAUDE),
     ("tool_use_result", CLAUDE),
     ("git_branch", CLAUDE),
     ("attribution_skill", CLAUDE),
     ("claudecode/toolUseId", CLAUDE),
     ("toolUseId", CLAUDE),
-    ("tool_use_id", CLAUDE),
+    ("tool_use_id", BOTH),
     ("query_source", CLAUDE),
-    ("hook_event_name", CLAUDE),
+    ("hook_event_name", BOTH),
     ("CLAUDE_CODE_ENABLE_TELEMETRY", CLAUDE),
     // Quoted, to tell the value from the word in a text or the name of a field.
     ("\"custom\"", CLAUDE),
@@ -44,6 +45,8 @@ const WORDS: [(&str, &[&str]); 25] = [
     ("SubAgentActivity", CODEX),
     ("x-codex-turn-metadata", CODEX),
     ("\"codex\"", CODEX),
+    ("\"/v1/hooks/codex\"", CODEX),
+    ("approval_mode", CODEX),
 ];
 
 /// The first four as the records have them. The code of the adapter names its fields otherwise, so
@@ -88,11 +91,10 @@ const NAMED: [(&str, &Named); 2] = [
                 "repos",
                 &["settings.rs", "system.rs", "listen/", "command/import.rs"],
             ),
-            ("settings", &["setup/", "hook/", "mcp.rs"]),
-            ("hook", &["hook/"]),
+            ("settings", &["setup/", "labelling.rs"]),
         ],
     ),
-    ("codex", &[]),
+    ("codex", &[("settings", &["setup/"])]),
 ];
 
 /// Which crates of this repository each may depend on.
@@ -200,7 +202,15 @@ fn a_module_of_an_adapter_is_named_where_it_is_listed_alone() {
                 // A part of a longer name, such as that of a directory of fixtures.
                 // Nor is the directory of the user that a document writes as `.name`.
                 let is_directory = text[..at].ends_with("`.");
-                if before.is_some_and(of_a_name) || after.starts_with(of_a_name) || is_directory {
+                // Nor the value of `--for`, or the path of the hooks of a place.
+                let is_named_to_a_user = ["--for ", "/v1/hooks/"]
+                    .iter()
+                    .any(|of| text[..at].ends_with(of));
+                if before.is_some_and(of_a_name)
+                    || after.starts_with(of_a_name)
+                    || is_directory
+                    || is_named_to_a_user
+                {
                     continue;
                 }
                 // None for the adapter taken in without a module, in a group or under another name.

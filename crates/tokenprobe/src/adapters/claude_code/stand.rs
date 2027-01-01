@@ -73,10 +73,8 @@ pub fn read(body: &[u8]) -> Result<Option<Noticed>, NotAnInput> {
         _ => return Ok(None),
     };
     let session = id(&written.session_id, SessionId::new).ok_or(NotAnInput)?;
-    let cwd = written.cwd.value();
-    let cwd = cwd.filter(|cwd| Dir::absolute(cwd).is_some());
-    let cwd = cwd.ok_or(NotAnInput)?.clone();
-    Ok(Some(Noticed { session, look, cwd }))
+    let cwd = written.cwd.value().ok_or(NotAnInput)?.clone();
+    Noticed::at(session, look, cwd).map(Some)
 }
 
 /// The id a member holds; none when it is not there, or cannot be used.
@@ -93,6 +91,15 @@ fn within(written: &Written) -> Option<Placed> {
 }
 
 impl Noticed {
+    /// What a hook noticed of a place, of whichever agent it is: the names of a directory are told
+    /// by one rule. Refused where the directory is not an absolute path.
+    pub fn at(session: SessionId, look: Look, cwd: String) -> Result<Noticed, NotAnInput> {
+        if Dir::absolute(&cwd).is_none() {
+            return Err(NotAnInput);
+        }
+        Ok(Noticed { session, look, cwd })
+    }
+
     /// Where it was noticed, to ask the branch of.
     pub fn directory(&self) -> &Path {
         Path::new(&self.cwd)

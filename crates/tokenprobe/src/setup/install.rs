@@ -37,11 +37,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::adapters::claude_code::settings::client::{self, ClientError, Registered};
 use crate::adapters::claude_code::settings::file::{self, Edit, Settings};
 use crate::adapters::claude_code::settings::wanted::{
-    Handler, Owner, SERVER, Wanted, WantedHook, add, event, owner, remove, typed,
+    self, Handler, Owner, Wanted, WantedHook, event, owner, typed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::labelling::SERVER;
 use crate::listen::who;
 
 /// The name of the record, beside the settings file.
@@ -317,7 +318,8 @@ pub fn install(wanted: &Wanted, yes: bool) -> Result<(), Box<dyn Error>> {
     let settings = Settings::read(&file::place()?)?;
     let at = settings.path.with_file_name(RECORD);
     let found = found(&at)?;
-    let plan = plan(&settings, client::registered()?, wanted, found.record());
+    let registered = client::registered(SERVER)?;
+    let plan = plan(&settings, registered, wanted, found.record());
     let edits = plan.edits();
     // Worked out before anything is changed, so that a file that cannot be edited stops all of it.
     let (text, created) = settings.edited(&edits)?;
@@ -408,6 +410,16 @@ pub fn say_listen(wanted: &Wanted, port: u16, store: &Path) -> Result<(), Box<dy
     Ok(())
 }
 
+/// The command of Claude Code that adds the MCP server under the name of tokenprobe.
+fn add(server: &[String]) -> Vec<String> {
+    wanted::add(SERVER, server)
+}
+
+/// The command of Claude Code that removes it.
+fn remove() -> Vec<String> {
+    wanted::remove(SERVER)
+}
+
 /// Has Claude Code serve this MCP server, in the place of the old one when there is one. When it
 /// fails, what was there is there again, or the error says what to run.
 fn put_server(server: &[String], old: Option<&[String]>) -> Result<(), String> {
@@ -423,7 +435,7 @@ fn put_server(server: &[String], old: Option<&[String]>) -> Result<(), String> {
         client::ran(&remove()).map_err(by_hand)?;
     }
     client::ran(&add(server)).map_err(|why| server_back(&by_hand(why), false, old))?;
-    let why = match client::registered() {
+    let why = match client::registered(SERVER) {
         Ok(Registered::Command(held)) if held == server => return Ok(()),
         Ok(_) => "the settings were not changed: Claude Code put the MCP server elsewhere than \
                   where those of the user are read"
@@ -517,7 +529,7 @@ pub fn uninstall(ledger: &Path, wanted: &Wanted, yes: bool) -> Result<(), Box<dy
                 .map(|name| Edit::DropIfEmpty(name)),
         );
         if let Some(put) = &record.mcp {
-            let becomes = match client::registered()? {
+            let becomes = match client::registered(SERVER)? {
                 Registered::Command(held) if held == *put => {
                     server = true;
                     format!("take out\n    {}", typed(&remove()))

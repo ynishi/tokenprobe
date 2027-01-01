@@ -31,8 +31,8 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use crate::adapters::claude_code::settings::wanted::{LABEL, SERVER};
 use crate::adapters::{self, Requested};
+use crate::labelling::{LABEL, SERVER};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokenprobe_core::app;

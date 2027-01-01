@@ -17,7 +17,6 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::file::{SettingsError, home, named_directory, text_of};
-use super::wanted::SERVER;
 
 /// Why `claude` did not do what it was asked.
 #[derive(Debug, thiserror::Error)]
@@ -44,12 +43,12 @@ pub enum Registered {
     Remote,
 }
 
-/// Reads what Claude Code has under the name.
-pub fn registered() -> Result<Registered, SettingsError> {
+/// Reads what Claude Code has under this name.
+pub fn registered(name: &str) -> Result<Registered, SettingsError> {
     let path = place()?;
     match text_of(&path)? {
         None => Ok(Registered::Not),
-        Some(text) => found(&text).map_err(|why| SettingsError::Form { path, why }),
+        Some(text) => found(&text, name).map_err(|why| SettingsError::Form { path, why }),
     }
 }
 
@@ -75,7 +74,7 @@ fn place() -> Result<PathBuf, SettingsError> {
     Ok(directory.join(".claude.json"))
 }
 
-fn found(text: &str) -> Result<Registered, String> {
+fn found(text: &str, name: &str) -> Result<Registered, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|error| format!("it is not JSON: {error}"))?;
     let members = value.as_object().ok_or("it is not an object")?;
@@ -83,10 +82,10 @@ fn found(text: &str) -> Result<Registered, String> {
         return Ok(Registered::Not);
     };
     let servers = servers.as_object().ok_or("`mcpServers` is not an object")?;
-    let Some(server) = servers.get(SERVER) else {
+    let Some(server) = servers.get(name) else {
         return Ok(Registered::Not);
     };
-    let shape = || format!("`mcpServers.{SERVER}` has another shape");
+    let shape = || format!("`mcpServers.{name}` has another shape");
     let server = server.as_object().ok_or_else(shape)?;
     let Some(command) = server.get("command") else {
         return Ok(Registered::Remote);
@@ -125,7 +124,7 @@ mod tests {
                 command(&["a", "b", "c"]),
             ),
         ] {
-            assert_eq!(found(text), Ok(held), "{text}");
+            assert_eq!(found(text, "tokenprobe"), Ok(held), "{text}");
         }
         for text in [
             "",
@@ -135,7 +134,7 @@ mod tests {
             r#"{"mcpServers":{"tokenprobe":{"command":1}}}"#,
             r#"{"mcpServers":{"tokenprobe":{"command":"a","args":"b"}}}"#,
         ] {
-            assert!(found(text).is_err(), "{text}");
+            assert!(found(text, "tokenprobe").is_err(), "{text}");
         }
     }
 }
