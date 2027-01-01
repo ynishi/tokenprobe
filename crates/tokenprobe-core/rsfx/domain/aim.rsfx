@@ -4,6 +4,9 @@
 //! a call       worked on ──> made in ──> worked on by the calls of the prompt ──> branch
 //! a tool call  what it worked on itself ──> else what its call served
 //!
+//! What a tool call worked on that a run asked for, by no call that is known, counts among what the
+//! calls of the prompt did which that run served.
+//!
 //! a step that names a worktree or a branch decides: one ──> One; more ──> Several
 //! a step that tells of repositories alone:          one ──> a later step can name what was worked
 //!                                                           on in this repository, and in no other
@@ -23,8 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::call::{Call, Named, WorkPlace};
 use super::evidence::Strength;
-use super::route::Served;
-use super::scope::{Scope, Settled};
+use super::route::{served_in, Served};
+use super::scope::{Scope, Settled, WhoAsked};
 use super::seen::{Say, Stand, Stood};
 use super::tag::Tag;
 use super::told::Unsure;
@@ -198,7 +201,7 @@ pub struct Aims {
 impl Aims {
     /// Of the calls of the scope, each with the prompt it served.
     pub fn of(scope: &Scope, served: &BTreeMap<CallId, Served>) -> Aims
-        ensures result.prompts.len() <= served.len()
+        ensures result.prompts.len() <= served.len() + scope.tool_calls().count()
     {
         let mut aims = Aims::default();
         for settled in scope.calls() {
@@ -207,7 +210,19 @@ impl Aims {
             }
         }
         for tool_call in scope.tool_calls() {
-            let has_a_row = matches!(scope.asked_by(tool_call), Ok(id) if scope.call(id).is_some());
+            let has_a_row = match scope.who_asked(tool_call) {
+                WhoAsked::Call(id) => scope.call(id).is_some(),
+                WhoAsked::Run(asked) => {
+                    let places = scope.worked_on_by(tool_call);
+                    // The way is asked for only where there is something to add.
+                    let served = (!places.is_empty()).then(|| served_in(scope, asked));
+                    if let Some(prompt) = served.as_ref().and_then(Served::prompt) {
+                        aims.prompts.entry(prompt.clone()).or_default().extend(places);
+                    }
+                    false
+                }
+                WhoAsked::Unknown(_) => false,
+            };
             if !has_a_row {
                 aims.of_no_call.insert(tool_call.clone(), scope.worked_on_by(tool_call));
             }
@@ -247,7 +262,7 @@ impl Aims {
 }
 
 #[cfg(test)]
-use super::call::{Answers, Site};
+use super::call::{Answers, Site, ToolUse};
 #[cfg(test)]
 use super::label::Placed;
 #[cfg(test)]
@@ -425,8 +440,12 @@ mod tests {
             (id.to_string(), aims.of_call(settled, &served[id]))
         });
         let tool_calls = scope.tool_calls().map(|tool_call| {
-            let id = scope.asked_by(tool_call).unwrap();
-            let of = scope.call(id).map(|settled| (settled, &served[&settled.whole.id]));
+            let call = match scope.who_asked(tool_call) {
+                WhoAsked::Call(id) => scope.call(id),
+                WhoAsked::Run(_) => None,
+                WhoAsked::Unknown(why) => panic!("{tool_call}: {why:?}"),
+            };
+            let of = call.map(|settled| (settled, &served[&settled.whole.id]));
             (tool_call.to_string(), aims.of_tool_call(tool_call, of))
         });
         Worked { calls: calls.collect(), tool_calls: tool_calls.collect() }
@@ -635,6 +654,60 @@ mod tests {
             .answered("sub", "a", Answers::Opening));
         assert_eq!(told(&made.calls["asks"]), ("prompt", vec![(None, Some("w"))]));
         assert_eq!(made.calls["later"], Aim::Untold);
+    }
+
+    /// REQ-70: the work of a prompt is also told by the tool calls a run asked for, by no call that is
+    /// known: the session itself began in the main checkout, and worked in a worktree.
+    #[test]
+    fn what_a_run_worked_on_tells_of_the_prompt_it_served() {
+        let at = |name| move |told: &mut ToolUse| told.worked_on(WorkPlace::of(HERE.map(RepoName::known), Some(WorktreeName::known(name))).unwrap());
+        let one = || {
+            let records = Records::new().call("asks", None, Some("p")).stood("asks", (HERE, None), Some("main"));
+            let records = records.asked_within("t", None, "p", at("w")).asked_within("start", None, "p", |_| {});
+            // A subagent the prompt started works there too, and its line names another prompt.
+            let records = records.started("a", "start").given("a", "a1", "p").call_of_go("sub", "a", "a1", Some("late"));
+            records.asked_within("u", Some("a"), "a1", at("w"))
+        };
+        let made = all(&one());
+        for call in ["asks", "sub"] {
+            assert_eq!(told(&made.calls[call]), ("prompt", vec![(HERE, Some("w"))]), "{call}");
+            assert_eq!(tags(&made.calls[call]), ["worktree:w", "repo:r/here"], "{call}");
+        }
+        // A tool call has what it worked on itself, and nothing of the prompt.
+        assert_eq!(told(&made.tool_calls["t"]), ("worked on", vec![(HERE, Some("w"))]));
+        assert_eq!(made.tool_calls["start"], Aim::Untold);
+        // Two worktrees: neither is chosen.
+        let two = all(&one().asked_within("v", None, "p", at("x")));
+        assert_eq!(told(&two.calls["asks"]), ("prompt", vec![(HERE, Some("w")), (HERE, Some("x"))]));
+        assert!(tags(&two.calls["asks"]).is_empty());
+    }
+
+    /// The call `c`, and the tool calls its run asked for, by no call that is known, seen where these
+    /// say. One that says none was seen by no hook.
+    fn within(seen: &[(&'static str, Option<&'static str>)]) -> Records {
+        let records = record(Records::new().call("c", None, Some("p")), "g", None, R);
+        seen.iter().fold(records, |records, &(tool_call, branch)| {
+            let records = records.asked_within(tool_call, None, "p", |_| {});
+            match branch {
+                Some(branch) => records.saw(tool_call, Some("p"), stand(branch, "-", R)),
+                None => records,
+            }
+        })
+    }
+
+    /// ADR-180: a call that names no tool call was made at one of the places of its run, where all that
+    /// the run is told to have asked for was seen. Else the record alone counts.
+    #[test]
+    fn a_run_whose_calls_name_no_tool_call_has_to_be_seen_whole() {
+        let record_alone = ["g", "", "acme/r"];
+        let tags = ["branch:g", "repo:acme/r"];
+        let stays = end(within(&[("t1", Some("f")), ("t2", Some("f"))]), "f", "-", R);
+        check(23, &stays, ["f", "", "acme/r"], &["branch:f", "repo:acme/r"]);
+        let moved = end(within(&[("t1", Some("main")), ("t2", Some("f"))]), "f", "-", R);
+        let (row, _) = placed(&moved, "c");
+        assert_eq!(row[0], "", "case 24");
+        check(25, &end(within(&[("t1", Some("f")), ("lost", None)]), "f", "-", R), record_alone, &tags);
+        check(26, &within(&[("t1", Some("f"))]), record_alone, &tags);
     }
 
     /// The fields of the row of a call, `""` for one left unsaid, and the tags of its work.

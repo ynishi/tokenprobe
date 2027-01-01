@@ -1,0 +1,76 @@
+//! What is known of Codex and is asked through the list of the agents.
+
+use serde_json::Value;
+use tokenprobe_core::domain::label::Placed;
+use tokenprobe_core::domain::words::{PromptId, SessionId};
+
+use super::run::run_of;
+
+/// The name its calls and its tool calls are kept and written with.
+pub const CLIENT: &str = "codex";
+
+/// The member of `_meta` Codex puts the id of the tool call in: that of the item in its record.
+pub const TOOL_CALL: &str = "callId";
+
+/// The member of `_meta` that names the session, the thread and the turn of a request. A request
+/// that lacks it is not one of Codex.
+pub const TURN_METADATA: &str = "x-codex-turn-metadata";
+
+/// The id of the tool call in the `_meta` of a request of Codex, of whatever type it is.
+pub fn tool_call(meta: &Value) -> Option<&Value> {
+    meta.get(TURN_METADATA).filter(|said| said.is_object())?;
+    meta.get(TOOL_CALL).filter(|id| !id.is_null())
+}
+
+/// What the tool call of a request was made in: the prompt, when the session itself made it, the
+/// subagent, when one did. None where one of the three ids is not there or cannot be used.
+pub fn made_in(meta: &Value) -> Option<Placed> {
+    let said = meta.get(TURN_METADATA)?;
+    let text = |member: &str| said.get(member).and_then(Value::as_str);
+    let session = SessionId::new(text("session_id")?).ok()?;
+    let turn = text("turn_id")?;
+    match run_of(&session, text("thread_id")?).ok()? {
+        Some(agent) => Some(Placed::InAgent(agent)),
+        None => PromptId::new(turn).ok().map(Placed::InPrompt),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokenprobe_core::domain::words::AgentId;
+
+    use super::*;
+
+    fn meta(thread: &str) -> Value {
+        json!({
+            "callId": "call-1",
+            "x-codex-turn-metadata": {
+                "session_id": "s1", "thread_id": thread, "turn_id": "t1",
+            },
+        })
+    }
+
+    #[test]
+    fn a_request_says_the_prompt_of_the_session_or_the_subagent() {
+        let prompt = PromptId::new("t1").expect("a word");
+        assert_eq!(made_in(&meta("s1")), Some(Placed::InPrompt(prompt)));
+        let agent = AgentId::new("a1").expect("a word");
+        assert_eq!(made_in(&meta("a1")), Some(Placed::InAgent(agent)));
+        assert_eq!(tool_call(&meta("s1")), Some(&json!("call-1")));
+    }
+
+    #[test]
+    fn an_id_that_is_missing_leaves_the_place_untold_and_without_the_member_it_is_not_codex() {
+        for member in ["session_id", "thread_id", "turn_id"] {
+            let mut meta = meta("s1");
+            meta[TURN_METADATA]
+                .as_object_mut()
+                .expect("an object")
+                .remove(member);
+            assert_eq!(made_in(&meta), None, "{member}");
+            assert!(tool_call(&meta).is_some(), "{member}");
+        }
+        assert_eq!(tool_call(&json!({ "callId": "call-1" })), None);
+    }
+}

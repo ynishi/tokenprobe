@@ -119,7 +119,8 @@ pub mod domain {
             BranchName, checked; WorktreeName, checked; RepoName, checked; SkillName, checked;
             Digest, checked; Reason, checked; ToolName, checked; Model, checked; AgentName, checked;
             Purpose, checked; ReportedCost, checked; Basis, checked; Writer, checked;
-            Description, checked; CommitHash, hashed;
+            Description, checked; CommitHash, hashed; ClientName, checked; ProviderName, checked;
+            TurnId, checked;
             LineId, named; AccountName, named; ChartName, named; RuleName, named; GroupName, named;
         }
 
@@ -4298,6 +4299,9 @@ pub mod domain {
         //! - A tool call belongs to the call whose response asked for it. What a source tells of one without
         //!   saying which call asked for it is [`Unasked`]: a union too, which waits for no call. It is a fact of the
         //!   tool call whether the call is told before, after or never.
+        //! - A source that cannot say which call asked for a tool call can say in which run it was asked for
+        //!   ([`AskedIn`]). That is a fact beside the call and never one in its place: `scope` alone says which
+        //!   of the two counts.
         //! - What a call was for and what it cost is told by an event alone.
 
         use std::collections::{BTreeMap, BTreeSet};
@@ -4305,9 +4309,9 @@ pub mod domain {
         use super::told::{Told, Unsure};
 
         use super::words::{
-            AgentId, AgentKey, AgentName, BranchName, CallId, CommitHash, Digest, Model, Moment,
-            PromptId, Purpose, Reason, RepoName, ReportedCost, SessionId, SkillName, ToolCallId,
-            ToolName, WorktreeName,
+            AgentId, AgentKey, AgentName, BranchName, CallId, ClientName, CommitHash, Digest,
+            Model, Moment, PromptId, ProviderName, Purpose, Reason, RepoName, ReportedCost,
+            SessionId, SkillName, ToolCallId, ToolName, TurnId, WorktreeName,
         };
 
         /// The tokens of a call, in four kinds that do not overlap.
@@ -4364,6 +4368,15 @@ pub mod domain {
             pub model: Option<Model>,
             pub at: Option<Moment>,
             pub tokens: Tokens,
+            pub client: Option<Client>,
+        }
+
+        /// The program that made a call, and the provider it named. The calls of the one client that is known
+        /// by having none are told without it.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct Client {
+            pub name: ClientName,
+            pub provider: Option<ProviderName>,
         }
 
         /// The instruction a call of a subagent answers. Its tool calls answer the same.
@@ -4374,6 +4387,23 @@ pub mod domain {
             OtherAgent(AgentId),
             Copied,
             Untold,
+            /// The instruction of this go of the subagent. `Subagent::given_in` says where it came from.
+            OfTurn(TurnId),
+        }
+
+        /// Where a tool call was asked for, told by a source that does not say which call did.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct AskedIn {
+            pub session: SessionId,
+            pub client: Option<ClientName>,
+            pub by: Asker,
+        }
+
+        /// The run that asked for a tool call, and its go: that of the session itself is its prompt.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Asker {
+            Main(PromptId),
+            Agent { id: AgentId, turn: TurnId },
         }
 
         /// Where a call was made, as far as one record says.
@@ -4435,10 +4465,12 @@ pub mod domain {
             made: BTreeMap<CommitHash, Told<How>>,
             worked_on: BTreeSet<WorkPlace>,
             sent_to: BTreeSet<AgentId>,
+            asked_in: Told<AskedIn>,
         }
 
         /// What is told of tool calls by sources that do not say which call asked for them: the commits they
-        /// made. A record can hold the result of a tool call and not the response that asked for it.
+        /// made, or all that is told of one with the run it was asked for in. A record can hold the result of
+        /// a tool call and not the response that asked for it.
         #[derive(Clone, Debug, Default, PartialEq, Eq)]
         pub struct Unasked {
             tool_calls: BTreeMap<ToolCallId, ToolUse>,
@@ -4491,6 +4523,8 @@ pub mod domain {
             pub paths: Paths,
             pub differences: Vec<Difference>,
             pub copied_in: BTreeSet<SessionId>,
+            /// Of the statement the tokens are taken from.
+            pub client: Option<Client>,
         }
 
         /// What joining came to, for the count of an import.
@@ -4643,6 +4677,38 @@ pub mod domain {
             }
         }
 
+        impl Asker {
+            /// Whether it was asked for in this go.
+            pub fn is_in(&self, turn: &TurnId) -> bool {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_is_in(turn);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result == (self.turn_text() == turn.as_str()),
+                        "{}",
+                        "rsfx ensures failed: result == (self.turn_text() == turn.as_str())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_is_in(&self, turn: &TurnId) -> bool {
+                match self {
+                    Asker::Main(prompt) => prompt.as_str() == turn.as_str(),
+                    Asker::Agent { turn: own, .. } => own == turn,
+                }
+            }
+
+            /// The id of the go, whichever run it is of.
+            fn turn_text(&self) -> &str {
+                match self {
+                    Asker::Main(prompt) => prompt.as_str(),
+                    Asker::Agent { turn, .. } => turn.as_str(),
+                }
+            }
+        }
+
         impl Unasked {
             /// The tool call made a commit.
             pub fn made(&mut self, id: ToolCallId, hash: CommitHash, how: Option<How>) {
@@ -4660,7 +4726,72 @@ pub mod domain {
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_made(&mut self, id: ToolCallId, hash: CommitHash, how: Option<How>) {
-                self.tool_calls.entry(id).or_default().made(hash, how);
+                self.tells_of(id).made(hash, how);
+            }
+
+            /// The tool call was asked for there; to say more of it.
+            pub fn asked_in(&mut self, id: ToolCallId, by: AskedIn) -> &mut ToolUse {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_asked_in(id, by);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.place_asked() != Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: result.place_asked() != Err(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_asked_in(&mut self, id: ToolCallId, by: AskedIn) -> &mut ToolUse {
+                let tool = self.tells_of(id);
+                tool.asked_in.say(by);
+                tool
+            }
+
+            /// The tool call of this id, for the repository, which reads one fact after the other. A source
+            /// says with [`Unasked::asked_in`] where it was asked for.
+            pub fn tells_of(&mut self, id: ToolCallId) -> &mut ToolUse {
+                self.tool_calls.entry(id).or_default()
+            }
+
+            /// Takes out what is told here of the tool calls the other one tells of.
+            pub fn taken_of(&mut self, other: &Unasked) -> Unasked {
+                #[cfg(debug_assertions)]
+                let __rsfx_old_0 = self.tool_calls.len();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_taken_of(other);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        other
+                            .tool_calls
+                            .keys()
+                            .all(|id| !self.tool_calls.contains_key(id)),
+                        "{}",
+                        "rsfx ensures failed: other.tool_calls.keys().all(|id| !self.tool_calls.contains_key(id))"
+                    );
+                    assert!(
+                        self.tool_calls.len() + result.tool_calls.len() == __rsfx_old_0,
+                        "{}",
+                        "rsfx ensures failed: self.tool_calls.len() + result.tool_calls.len() == old(self.tool_calls.len())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_taken_of(&mut self, other: &Unasked) -> Unasked {
+                self.taken(other.tool_calls.keys())
+            }
+
+            /// Takes out what is told of these.
+            fn taken<'a>(&mut self, ids: impl Iterator<Item = &'a ToolCallId>) -> Unasked {
+                let mut taken = Unasked::default();
+                for id in ids {
+                    taken.tool_calls.extend(self.tool_calls.remove_entry(id));
+                }
+                taken
             }
 
             /// Takes in all another source told.
@@ -4714,14 +4845,10 @@ pub mod domain {
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_asked_by(&mut self, calls: &[Call]) -> Unasked {
-                let mut taken = Unasked::default();
                 if self.is_empty() {
-                    return taken;
+                    return Unasked::default();
                 }
-                for id in calls.iter().flat_map(|call| call.tool_calls.keys()) {
-                    taken.tool_calls.extend(self.tool_calls.remove_entry(id));
-                }
-                taken
+                self.taken(calls.iter().flat_map(|call| call.tool_calls.keys()))
             }
 
             pub fn is_empty(&self) -> bool {
@@ -4905,6 +5032,16 @@ pub mod domain {
                 &self.sent_to
             }
 
+            /// Every run and go it is said to have been asked for in, for the repository: also two that differ.
+            pub fn everywhere_asked(&self) -> &Told<AskedIn> {
+                &self.asked_in
+            }
+
+            /// The one run and go it was asked for in. Who asked for it is for `Scope::who_asked` to say.
+            pub(super) fn place_asked(&self) -> Result<&AskedIn, Unsure> {
+                self.asked_in.one()
+            }
+
             fn join(&mut self, other: ToolUse) {
                 #[cfg(debug_assertions)]
                 let __rsfx_old_0 = self.made.len();
@@ -4928,6 +5065,7 @@ pub mod domain {
                 }
                 self.worked_on.extend(other.worked_on);
                 self.sent_to.extend(other.sent_to);
+                self.asked_in.join(other.asked_in);
             }
         }
 
@@ -5276,6 +5414,22 @@ pub mod domain {
                         "{}",
                         "rsfx ensures failed: result.as_ref().is_none_or(|whole| !whole.copied_in.contains(&whole.session))"
                     );
+                    assert!(
+                        result
+                            .as_ref()
+                            .is_none_or(|whole| self.said.iter().any(|one| one.client
+                                == whole.client
+                                && one.session == whole.session
+                                && whole.tokens.is_none_or(|tokens| (
+                                    tokens.input,
+                                    tokens.output
+                                ) == (
+                                    one.tokens.input,
+                                    one.tokens.output
+                                )))),
+                        "{}",
+                        "rsfx ensures failed: result.as_ref().is_none_or(|whole| self.said.iter().any(|one| one.client == whole.client && one.session == whole.session && whole.tokens.is_none_or(|tokens| (tokens.input, tokens.output) == (one.tokens.input, one.tokens.output))))"
+                    );
                 }
                 result
             }
@@ -5345,6 +5499,7 @@ pub mod domain {
                     paths: paths_of(&told),
                     differences: differences.into_iter().flatten().collect(),
                     copied_in,
+                    client: base.client.clone(),
                 })
             }
 
@@ -5636,6 +5791,7 @@ pub mod domain {
                             cache_write: 0,
                             cache_write_split: None,
                         },
+                        client: None,
                     }),
                     3 => {
                         let answers = [Answers::Copied, Answers::Untold, Answers::Opening]
@@ -5764,6 +5920,7 @@ pub mod domain {
                         cache_write: 0,
                         cache_write_split: None,
                     },
+                    client: None,
                 }
             }
 
@@ -6058,6 +6215,76 @@ pub mod domain {
                 assert!(all.asked_by(&[asks]).is_empty());
             }
 
+            fn of_client(name: &'static str, one: Statement) -> Statement {
+                let provider = Some(ProviderName::known("p"));
+                Statement {
+                    client: Some(Client {
+                        name: ClientName::known(name),
+                        provider,
+                    }),
+                    ..one
+                }
+            }
+
+            /// The client is that of the statement the tokens are of, and none is filled in from another.
+            #[test]
+            fn the_client_is_told_by_what_tells_the_tokens() {
+                let (event, record) = (
+                    said(Path::Event, "s", 5),
+                    of_client("other", said(Path::Record, "s", 7)),
+                );
+                let made = whole(&[record.clone(), event.clone()]);
+                assert_eq!((made.tokens, made.client), (Some(event.tokens), None));
+                let made = whole(std::slice::from_ref(&record));
+                assert_eq!(
+                    (made.tokens, made.client),
+                    (Some(record.tokens), record.client)
+                );
+            }
+
+            /// A commit told by itself is taken to what tells where its tool call was asked for, once.
+            #[test]
+            fn what_is_told_of_the_tool_calls_of_another_is_taken_out() {
+                let id = || ToolCallId::known("t");
+                let mut commits = Unasked::default();
+                commits.made(id(), CommitHash::known("a1b2"), None);
+                commits.made(ToolCallId::known("u"), CommitHash::known("c3d4"), None);
+                let by = Asker::Agent {
+                    id: AgentId::known("a"),
+                    turn: TurnId::known("a1"),
+                };
+                let place = AskedIn {
+                    session: SessionId::known("s"),
+                    client: None,
+                    by,
+                };
+                let mut asked = Unasked::default();
+                asked
+                    .asked_in(id(), place.clone())
+                    .is_of(ToolName::known("Bash"));
+                asked.join(commits.taken_of(&asked));
+                assert_eq!(
+                    commits
+                        .tool_calls()
+                        .keys()
+                        .map(ToolCallId::as_str)
+                        .collect::<Vec<_>>(),
+                    ["u"]
+                );
+                let tool = &asked.tool_calls()[&id()];
+                assert_eq!((tool.place_asked(), tool.commits().len()), (Ok(&place), 1));
+                assert!(commits.taken_of(&asked).is_empty());
+                // A second place is not chosen over the first.
+                let other = AskedIn {
+                    by: Asker::Main(PromptId::known("p")),
+                    ..place
+                };
+                assert_eq!(
+                    asked.asked_in(id(), other).place_asked(),
+                    Err(Unsure::Disputed)
+                );
+            }
+
             #[test]
             fn a_word_is_read_back_as_what_it_was_written_for() {
                 for path in [Path::Event, Path::Record] {
@@ -6092,11 +6319,14 @@ pub mod domain {
         //!
         //! - Joining is a union, and nothing is refused.
         //! - What two say differently of its start is not chosen between.
-        //! - What is not told is not held: a record that names no starting tool call disputes none.
+        //! - What is not told is not held: a record that names no starting tool call disputes none, and one that
+        //!   does not say in which go of another run an instruction was given disputes none that does.
+
+        use std::collections::BTreeMap;
 
         use super::told::{Told, Unsure};
 
-        use super::words::{AgentId, AgentKey, PromptId, ToolCallId};
+        use super::words::{AgentId, AgentKey, PromptId, ToolCallId, TurnId};
 
         #[cfg(test)]
         use super::words::SessionId;
@@ -6115,6 +6345,8 @@ pub mod domain {
             by: Told<ToolCallId>,
             under: Told<Parent>,
             began: Told<PromptId>,
+            /// Of each go of it, the go of a run in which its instruction was given.
+            given: BTreeMap<TurnId, Told<TurnId>>,
         }
 
         impl Subagent {
@@ -6127,9 +6359,10 @@ pub mod domain {
                     assert!(
                         result.by.agreed().is_none()
                             && result.under.agreed().is_none()
-                            && result.began.agreed().is_none(),
+                            && result.began.agreed().is_none()
+                            && result.given.is_empty(),
                         "{}",
-                        "rsfx ensures failed: result.by.agreed().is_none() && result.under.agreed().is_none() && result.began.agreed().is_none()"
+                        "rsfx ensures failed: result.by.agreed().is_none() && result.under.agreed().is_none() && result.began.agreed().is_none() && result.given.is_empty()"
                     );
                 }
                 result
@@ -6141,6 +6374,7 @@ pub mod domain {
                     by: Told::default(),
                     under: Told::default(),
                     began: Told::default(),
+                    given: BTreeMap::new(),
                 }
             }
 
@@ -6204,6 +6438,28 @@ pub mod domain {
                 self.began.say(prompt);
             }
 
+            /// A record names the go of a run in which the instruction of this go of the subagent was given.
+            pub fn was_given(&mut self, turn: TurnId, in_turn: TurnId) {
+                #[cfg(debug_assertions)]
+                let __rsfx_kept0 = turn.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_was_given(turn, in_turn);
+                #[cfg(debug_assertions)]
+                {
+                    let turn = __rsfx_kept0;
+                    assert!(
+                        self.given_in(&turn) != Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: self.given_in(&turn) != Err(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_was_given(&mut self, turn: TurnId, in_turn: TurnId) {
+                self.given.entry(turn.clone()).or_default().say(in_turn);
+            }
+
             /// Takes in all another source told of it.
             pub fn join(&mut self, other: Subagent) {
                 assert!(
@@ -6214,7 +6470,11 @@ pub mod domain {
                 #[cfg(debug_assertions)]
                 let __rsfx_old_0 = self.key.clone();
                 #[cfg(debug_assertions)]
-                let __rsfx_old_1 =
+                let __rsfx_old_1 = self.given.len();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_2 = other.given.len();
+                #[cfg(debug_assertions)]
+                let __rsfx_old_3 =
                     self.starter().is_err() || other.starter() != Err(Unsure::NotSeen);
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_join(other);
@@ -6226,7 +6486,12 @@ pub mod domain {
                         "rsfx ensures failed: self.key == old(self.key.clone())"
                     );
                     assert!(
-                        self.starter().is_ok() || __rsfx_old_1,
+                        self.given.len() >= __rsfx_old_1.max(__rsfx_old_2),
+                        "{}",
+                        "rsfx ensures failed: self.given.len() >= old(self.given.len()).max(old(other.given.len()))"
+                    );
+                    assert!(
+                        self.starter().is_ok() || __rsfx_old_3,
                         "{}",
                         "rsfx ensures failed: self.starter().is_ok() || old(self.starter().is_err() || other.starter() != Err(Unsure::NotSeen))"
                     );
@@ -6238,6 +6503,9 @@ pub mod domain {
                 self.by.join(other.by);
                 self.under.join(other.under);
                 self.began.join(other.began);
+                for (turn, given) in other.given {
+                    self.given.entry(turn).or_default().join(given);
+                }
             }
 
             pub fn key(&self) -> &AgentKey {
@@ -6258,6 +6526,30 @@ pub mod domain {
                 self.began.one()
             }
 
+            /// The go of a run in which the instruction of this go of it was given. Which run that is, the tool
+            /// calls that were asked for in it say: ask `route`.
+            pub fn given_in(&self, turn: &TurnId) -> Result<&TurnId, Unsure> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_given_in(turn);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result != Err(Unsure::NotSeen)
+                            || self
+                                .given
+                                .get(turn)
+                                .is_none_or(|told| told.each().next().is_none()),
+                        "{}",
+                        "rsfx ensures failed: result != Err(Unsure::NotSeen) || self.given.get(turn).is_none_or(|told| told.each().next().is_none())"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_given_in(&self, turn: &TurnId) -> Result<&TurnId, Unsure> {
+                self.given.get(turn).map_or(Err(Unsure::NotSeen), Told::one)
+            }
+
             /// Every tool call that is said to have started it, for the repository: also two that differ.
             pub fn every_starter(&self) -> &Told<ToolCallId> {
                 &self.by
@@ -6272,6 +6564,11 @@ pub mod domain {
             pub fn every_beginning(&self) -> &Told<PromptId> {
                 &self.began
             }
+
+            /// Of each go of it, every go its instruction is said to have been given in, for the repository.
+            pub fn every_instruction(&self) -> &BTreeMap<TurnId, Told<TurnId>> {
+                &self.given
+            }
         }
 
         /// The subagent as these facts tell it: which kind of fact, and which of few values.
@@ -6284,11 +6581,12 @@ pub mod domain {
             let mut subagent = Subagent::named(key);
             for (kind, value) in facts {
                 let name = if value % 2 == 0 { "one" } else { "two" };
-                match kind % 4 {
+                match kind % 5 {
                     0 => subagent.started_by(ToolCallId::known(name)),
                     1 => subagent.is_under(Parent::Agent(AgentId::known(name))),
                     2 => subagent.is_under(Parent::Main),
-                    _ => subagent.began_in(PromptId::known(name)),
+                    3 => subagent.began_in(PromptId::known(name)),
+                    _ => subagent.was_given(TurnId::known("go"), TurnId::known(name)),
                 }
             }
             subagent
@@ -6324,7 +6622,7 @@ pub mod domain {
             /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
             #[test]
             fn the_property_holds_for_every_two_facts() {
-                let facts: Vec<(u8, u8)> = (0..8).map(|n| (n / 2, n % 2)).collect();
+                let facts: Vec<(u8, u8)> = (0..10).map(|n| (n / 2, n % 2)).collect();
                 for one in &facts {
                     for two in &facts {
                         assert!(
@@ -6346,6 +6644,17 @@ pub mod domain {
                 named.join(told_by(&[(0, 1)]));
                 assert_eq!(named.starter(), Err(Unsure::Disputed));
                 assert_eq!(named.beginning(), Ok(&PromptId::known("one")));
+            }
+
+            #[test]
+            fn where_an_instruction_was_given_is_told_of_each_go_by_itself() {
+                let go = TurnId::known("go");
+                let mut told = told_by(&[(4, 0)]);
+                told.join(told_by(&[(0, 0)]));
+                assert_eq!(told.given_in(&go), Ok(&TurnId::known("one")));
+                assert_eq!(told.given_in(&TurnId::known("next")), Err(Unsure::NotSeen));
+                told.join(told_by(&[(4, 1)]));
+                assert_eq!(told.given_in(&go), Err(Unsure::Disputed));
             }
         }
     }
@@ -9122,14 +9431,25 @@ pub mod domain {
         //! read and let go; nothing of it is kept.
         //!
         //! Two sessions hang together when one call is told in both, when a notice in the one is about a tool
-        //! call of the other, and when a call of each is said to have asked for the same tool call. A call no
-        //! path told of is in no session, and hangs together with those that name a tool call it names. Every
-        //! other way from a call to its prompt stays inside of its session, so the rows of a scope need no
-        //! other call.
+        //! call of the other, and when the same tool call is said to have been asked for in both, by a call or
+        //! by a run. A call no path told of is in no session, and hangs together with those that name a tool
+        //! call it names. Every other way from a call to its prompt stays inside of its session, so the rows of
+        //! a scope need no other call.
+        //!
+        //! Who asked for a tool call is said in one place, `Scope::who_asked`: the way up, the rows, the
+        //! work and the labels ask it, and none of them looks at what the sources say.
+        //!
+        //! ```text
+        //! a response that asked for it ───────────────> Call      two of them ──> Unknown
+        //! else the run it is told to be asked for in ─> Run       two of them ──> Unknown
+        //! else ───────────────────────────────────────> Unknown
+        //! ```
 
         use std::collections::{BTreeMap, BTreeSet};
 
-        use super::call::{Call, Commit, How, Run, ToolUse, Unasked, Whole, WorkPlace};
+        use super::call::{
+            AskedIn, Asker, Call, Commit, How, Run, ToolUse, Unasked, Whole, WorkPlace,
+        };
 
         use super::label::{Placed, Subject};
 
@@ -9165,8 +9485,17 @@ pub mod domain {
             begun: BTreeMap<(SessionId, PromptId), Told<ToolCallId>>,
             /// The tool calls that sent each subagent a message.
             messages: BTreeMap<AgentKey, BTreeSet<ToolCallId>>,
-            /// The tool calls the calls of each run asked for.
+            /// The tool calls the calls of each run asked for, and those the run asked for by no call that is
+            /// known.
             asked_in: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
+        }
+
+        /// Who asked for a tool call: the one answer the way up, the rows, the work and the labels read.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum WhoAsked<'a> {
+            Call(&'a CallId),
+            Run(&'a AskedIn),
+            Unknown(Unsure),
         }
 
         /// What was told, or the reason of the one who asks for each way there is none.
@@ -9428,6 +9757,7 @@ pub mod domain {
                         }
                     }
                 }
+                scope.takes_runs();
                 // Where each was made is worked out once, when every way by an id is taken in.
                 for (id, call, whole) in with_a_row {
                     let run = run_of(&call, &whole);
@@ -9484,6 +9814,38 @@ pub mod domain {
                 }
             }
 
+            /// Takes in what is told of the tool calls with the run they were asked for in, once every call
+            /// has said which it asked for.
+            fn takes_runs(&mut self) {
+                let (mut asked, mut sent) = (Vec::new(), Vec::new());
+                for (tool_call, used) in self.unasked.tool_calls() {
+                    if let WhoAsked::Run(by) = self.who_asked(tool_call) {
+                        asked.push((run_asking(by), tool_call.clone()));
+                    }
+                    // Also of one that is told two ways: that it is not chosen between is said where it is
+                    // asked who sent it.
+                    for (by, to) in used
+                        .everywhere_asked()
+                        .each()
+                        .flat_map(|by| used.messaged().iter().map(move |to| (by, to)))
+                    {
+                        sent.push((
+                            AgentKey {
+                                session: by.session.clone(),
+                                agent: to.clone(),
+                            },
+                            tool_call.clone(),
+                        ));
+                    }
+                }
+                for (run, tool_call) in asked {
+                    self.asked_in.entry(run).or_default().insert(tool_call);
+                }
+                for (to, tool_call) in sent {
+                    self.messages.entry(to).or_default().insert(tool_call);
+                }
+            }
+
             /// The calls that have a row.
             pub fn calls(&self) -> impl Iterator<Item = &Settled> {
                 self.calls.values()
@@ -9518,8 +9880,48 @@ pub mod domain {
                 each.into_iter()
             }
 
+            /// Who asked for the tool call. A run is looked at only when no call is named; where two are named
+            /// on either step, none is taken.
+            pub fn who_asked(&self, tool_call: &ToolCallId) -> WhoAsked<'_> {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_who_asked(tool_call);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        !matches!(result, WhoAsked::Run(_))
+                            || self.asked_by(tool_call) == Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: !matches!(result, WhoAsked::Run(_)) || self.asked_by(tool_call) == Err(Unsure::NotSeen)"
+                    );
+                    assert!(
+                        !matches!(result, WhoAsked::Unknown(Unsure::NotSeen))
+                            || self.asked_by(tool_call) == Err(Unsure::NotSeen),
+                        "{}",
+                        "rsfx ensures failed: !matches!(result, WhoAsked::Unknown(Unsure::NotSeen)) || self.asked_by(tool_call) == Err(Unsure::NotSeen)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_who_asked(&self, tool_call: &ToolCallId) -> WhoAsked<'_> {
+                match self.asked_by(tool_call) {
+                    Ok(call) => WhoAsked::Call(call),
+                    Err(Unsure::Disputed) => WhoAsked::Unknown(Unsure::Disputed),
+                    Err(Unsure::NotSeen) => match self
+                        .unasked
+                        .tool_calls()
+                        .get(tool_call)
+                        .map(ToolUse::place_asked)
+                    {
+                        Some(Ok(asked)) => WhoAsked::Run(asked),
+                        Some(Err(unsure)) => WhoAsked::Unknown(unsure),
+                        None => WhoAsked::Unknown(Unsure::NotSeen),
+                    },
+                }
+            }
+
             /// The call that asked for the tool call; that two are named is told from that none is.
-            pub fn asked_by(&self, tool_call: &ToolCallId) -> Result<&CallId, Unsure> {
+            fn asked_by(&self, tool_call: &ToolCallId) -> Result<&CallId, Unsure> {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_asked_by(tool_call);
                 #[cfg(debug_assertions)]
@@ -9619,22 +10021,27 @@ pub mod domain {
                     .chain(self.unasked.tool_calls().get(tool_call))
             }
 
-            /// The tool of the tool call; none when no record names it, or two name two.
+            /// The tool of the tool call; none when no record names it, or two name two, and while nothing says
+            /// who asked for it.
             pub(super) fn tool_of(&self, tool_call: &ToolCallId) -> Option<&ToolName> {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_tool_of(tool_call);
                 #[cfg(debug_assertions)]
                 {
                     assert!(
-                        result.is_none() || self.asked.contains_key(tool_call),
+                        result.is_none()
+                            || self.who_asked(tool_call) != WhoAsked::Unknown(Unsure::NotSeen),
                         "{}",
-                        "rsfx ensures failed: result.is_none() || self.asked.contains_key(tool_call)"
+                        "rsfx ensures failed: result.is_none() || self.who_asked(tool_call) != WhoAsked::Unknown(Unsure::NotSeen)"
                     );
                 }
                 result
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_tool_of(&self, tool_call: &ToolCallId) -> Option<&ToolName> {
+                if self.who_asked(tool_call) == WhoAsked::Unknown(Unsure::NotSeen) {
+                    return None;
+                }
                 let named: Told<&ToolName> =
                     self.uses(tool_call).filter_map(ToolUse::tool).collect();
                 named.agreed().copied()
@@ -9669,22 +10076,26 @@ pub mod domain {
                     .collect()
             }
 
-            /// The places the tool call worked on.
+            /// The places the tool call worked on; none while nothing says who asked for it.
             pub(super) fn worked_on_by(&self, tool_call: &ToolCallId) -> BTreeSet<WorkPlace> {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_worked_on_by(tool_call);
                 #[cfg(debug_assertions)]
                 {
                     assert!(
-                        result.is_empty() || self.asked.contains_key(tool_call),
+                        result.is_empty()
+                            || self.who_asked(tool_call) != WhoAsked::Unknown(Unsure::NotSeen),
                         "{}",
-                        "rsfx ensures failed: result.is_empty() || self.asked.contains_key(tool_call)"
+                        "rsfx ensures failed: result.is_empty() || self.who_asked(tool_call) != WhoAsked::Unknown(Unsure::NotSeen)"
                     );
                 }
                 result
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_worked_on_by(&self, tool_call: &ToolCallId) -> BTreeSet<WorkPlace> {
+                if self.who_asked(tool_call) == WhoAsked::Unknown(Unsure::NotSeen) {
+                    return BTreeSet::new();
+                }
                 self.uses(tool_call)
                     .flat_map(ToolUse::places)
                     .cloned()
@@ -9789,6 +10200,18 @@ pub mod domain {
             }
         }
 
+        /// The run that asked, as the calls of one are found by.
+        fn run_asking(asked: &AskedIn) -> RunKey {
+            let within = match &asked.by {
+                Asker::Main(prompt) => Placed::InPrompt(prompt.clone()),
+                Asker::Agent { id, .. } => Placed::InAgent(id.clone()),
+            };
+            RunKey {
+                session: asked.session.clone(),
+                within,
+            }
+        }
+
         /// The run a call is of, when it is one. Of the session itself it is the one prompt the statements of
         /// its session name.
         fn run_of(call: &Call, whole: &Whole) -> Option<RunKey> {
@@ -9810,7 +10233,7 @@ pub mod domain {
         use super::seen::{Look, Say, Sighting, Stand};
 
         #[cfg(test)]
-        use super::words::{AgentId, BranchName, Model, RepoName, WorktreeName};
+        use super::words::{AgentId, BranchName, Model, RepoName, TurnId, WorktreeName};
 
         /// What the tests of the read side tell of calls: each a record of its own, joined by the scope, and
         /// what was seen while the work went on. All of it is of the session `s`, but where one says another.
@@ -9890,6 +10313,69 @@ pub mod domain {
                 self
             }
 
+            /// A record tells that the tool call was asked for by this subagent, or by the session itself, in
+            /// this go, and maybe more of it.
+            pub(super) fn asked_within(
+                mut self,
+                tool_call: &'static str,
+                agent: Option<&'static str>,
+                turn: &'static str,
+                tell: impl FnOnce(&mut ToolUse),
+            ) -> Records {
+                let by = match agent {
+                    None => Asker::Main(PromptId::known(turn)),
+                    Some(id) => Asker::Agent {
+                        id: AgentId::known(id),
+                        turn: TurnId::known(turn),
+                    },
+                };
+                let asked = AskedIn {
+                    session: SessionId::known("s"),
+                    client: None,
+                    by,
+                };
+                tell(self.unasked.asked_in(ToolCallId::known(tool_call), asked));
+                self
+            }
+
+            /// The same, and it sent the subagent a message.
+            pub(super) fn sent_within(
+                self,
+                tool_call: &'static str,
+                agent: Option<&'static str>,
+                turn: &'static str,
+                to: &'static str,
+            ) -> Records {
+                self.asked_within(tool_call, agent, turn, |told| told.sent(AgentId::known(to)))
+            }
+
+            /// The instruction of this go of the subagent was given in that go of a run.
+            pub(super) fn given(
+                self,
+                agent: &'static str,
+                turn: &'static str,
+                in_turn: &'static str,
+            ) -> Records {
+                self.starts(agent, |told| {
+                    told.was_given(TurnId::known(turn), TurnId::known(in_turn))
+                })
+            }
+
+            /// A call of this go of the subagent. Its line carries the prompt.
+            pub(super) fn call_of_go(
+                self,
+                call: &'static str,
+                agent: &'static str,
+                turn: &'static str,
+                prompt: Option<&'static str>,
+            ) -> Records {
+                self.call(call, Some(agent), prompt).answered(
+                    call,
+                    agent,
+                    Answers::OfTurn(TurnId::known(turn)),
+                )
+            }
+
             pub(super) fn key(agent: &'static str) -> AgentKey {
                 AgentKey {
                     session: SessionId::known("s"),
@@ -9942,6 +10428,7 @@ pub mod domain {
                             cache_write: 0,
                             cache_write_split: None,
                         },
+                        client: None,
                     })
                 })
             }
@@ -10206,12 +10693,82 @@ pub mod domain {
                 && there == of(&tell(&mut told.iter().rev()).turned())
         }
 
+        /// Who asked for a tool call is the same whatever the order and the number of times it is told: the
+        /// one call, else the one run, and where two are told none.
+        #[cfg(test)]
+        fn prop_who_asked_is_the_same_in_any_order(told: Vec<u8>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_who_asked_is_the_same_in_any_order(told);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        #[cfg(test)]
+        fn __rsfx_body_prop_who_asked_is_the_same_in_any_order(told: Vec<u8>) -> bool {
+            let tell = |told: &mut dyn Iterator<Item = &u8>| {
+                told.fold(Records::new(), |records, fact| match fact % 5 {
+                    0 => records.call("c", None, None).asked("c", "t"),
+                    1 => records.asked("only", "t"),
+                    2 => records.asked_within("t", None, "p", |_| {}),
+                    3 => records.asked_within("t", Some("a"), "a1", |told| {
+                        told.is_of(ToolName::known("Bash"))
+                    }),
+                    _ => records.made_alone("t", "a1b2", None),
+                })
+            };
+            let id = ToolCallId::known("t");
+            let of = |records: &Records| {
+                let scope = records.scope();
+                let who = match scope.who_asked(&id) {
+                    WhoAsked::Call(call) => (Some(call.clone()), None, None),
+                    WhoAsked::Run(asked) => (None, Some(asked.by.clone()), None),
+                    WhoAsked::Unknown(unsure) => (None, None, Some(unsure)),
+                };
+                (who, scope.tool_of(&id).cloned())
+            };
+            let there = of(&tell(&mut told.iter()));
+            let is_told = |fact: u8| told.iter().any(|one| one % 5 == fact);
+            let run = match (is_told(2), is_told(3)) {
+                (true, true) => (None, None, Some(Unsure::Disputed)),
+                (true, false) => (None, Some(Asker::Main(PromptId::known("p"))), None),
+                (false, true) => (
+                    None,
+                    Some(Asker::Agent {
+                        id: AgentId::known("a"),
+                        turn: TurnId::known("a1"),
+                    }),
+                    None,
+                ),
+                (false, false) => (None, None, Some(Unsure::NotSeen)),
+            };
+            let who = match (is_told(0), is_told(1)) {
+                (true, true) => (None, None, Some(Unsure::Disputed)),
+                (true, false) => (Some(CallId::known("c")), None, None),
+                (false, true) => (Some(CallId::known("only")), None, None),
+                (false, false) => run,
+            };
+            there == (who, is_told(3).then(|| ToolName::known("Bash")))
+                && there == of(&tell(&mut told.iter().rev()).turned())
+        }
+
         #[cfg(test)]
         mod tests {
             use super::*;
 
             fn tool(id: &'static str) -> ToolCallId {
                 ToolCallId::known(id)
+            }
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`: every set of facts.
+            #[test]
+            fn who_asked_is_the_same_with_every_set_of_facts() {
+                for set in 0..32 {
+                    let told = (0..5).filter(|fact| set >> fact & 1 == 1).collect();
+                    assert!(prop_who_asked_is_the_same_in_any_order(told), "{set}");
+                }
             }
 
             /// ADR-156: a tool call is known by the call that asked for it, also when that has no row.
@@ -10375,6 +10932,10 @@ pub mod domain {
         //!   Opening ─> the tool call that started a ─> the call that asked for it ─> as above
         //!   Later(p) ─> p, when a call of the session made in p sent a message to a
         //!   Copied ─> the same call, as one of the run that started a
+        //!   OfTurn(t) ─> the go P the instruction of t was given in ─> the run that asked in P for the tool
+        //!                call that started a, or by which the session itself sent a a message
+        //!                  ─> that run is the session ─> P is its prompt
+        //!                  └> it is a subagent ───────> what its go answers, as above
         //!   not seen yet: no record of it is read ─> up through the parents to the subagent the session
         //!                 itself started ─> the prompt it began in, an estimate
         //! ```
@@ -10382,6 +10943,8 @@ pub mod domain {
         //! What always holds:
         //!
         //! - The prompt a line of a subagent carries is never taken for the one it serves.
+        //! - A go is not believed by its id alone: a tool call of it has to have started the subagent, or to
+        //!   have sent it the message.
         //! - No time and no order is read.
         //! - A way a record stops falls back to nothing. What began the subagent stands only while no record
         //!   says what the call answers, which tool call started it, or which call asked for that one, and
@@ -10389,17 +10952,17 @@ pub mod domain {
 
         use std::collections::BTreeSet;
 
-        use super::call::{Answers, Call, Run, Whole};
+        use super::call::{Answers, AskedIn, Asker, Call, Run, Whole};
 
         use super::evidence::Strength;
 
         use super::label::Subject;
 
-        use super::scope::{Scope, Settled, told_or};
+        use super::scope::{Scope, Settled, WhoAsked, told_or};
 
         use super::subagent::Parent;
 
-        use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId};
+        use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 
         /// Why the prompt a call served cannot be told.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10538,15 +11101,57 @@ pub mod domain {
         }
         #[allow(dead_code, clippy::all)]
         fn __rsfx_body_served(scope: &Scope, whole: &Whole) -> Served {
+            served_from(scope, &whole.session, Spot::Call(whole))
+        }
+
+        /// The prompt a tool call served that a run asked for, by no call that is known.
+        pub fn served_in(scope: &Scope, asked: &AskedIn) -> Served {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_served_in(scope, asked);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    !matches!(
+                        result,
+                        Served::Prompt {
+                            way: Way::Start,
+                            ..
+                        }
+                    ),
+                    "{}",
+                    "rsfx ensures failed: !matches!(result, Served::Prompt { way: Way::Start, .. })"
+                );
+                assert!(
+                    !matches!(asked.by, Asker::Main(_)) || result.prompt().is_some(),
+                    "{}",
+                    "rsfx ensures failed: !matches!(asked.by, Asker::Main(_)) || result.prompt().is_some()"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_served_in(scope: &Scope, asked: &AskedIn) -> Served {
+            served_from(scope, &asked.session, Spot::Asked(asked))
+        }
+
+        /// What the way goes up from.
+        #[derive(Clone, Copy)]
+        enum Spot<'a> {
+            Call(&'a Whole),
+            Asked(&'a AskedIn),
+        }
+
+        /// The prompt a way from here leads to, and those it continues.
+        fn served_from(scope: &Scope, session: &SessionId, from: Spot<'_>) -> Served {
             let mut through = Vec::new();
-            let Reached { id, way } = match follow(scope, whole, &mut through) {
+            let Reached { id, way } = match follow(scope, from, &mut through) {
                 Ok(reached) => reached,
                 Err(Stopped { why, at }) => return Served::Stopped { why, at },
             };
             let mut id = id;
             let mut continued = Vec::new();
             let mut come_by = BTreeSet::from([id.clone()]);
-            while let Some(before) = continued_from(scope, &whole.session, &id) {
+            while let Some(before) = continued_from(scope, session, &id) {
                 // Each step adds a prompt, so the way ends.
                 if !come_by.insert(before.clone()) {
                     break;
@@ -10573,9 +11178,9 @@ pub mod domain {
             at: Option<AgentId>,
         }
 
-        /// The prompt this one continues: the one served by the call that asked for the tool call its notice
-        /// is about. None when no single notice began it, and when the records do not lead from that call to
-        /// one: a guess at a start is no ground to go on from.
+        /// The prompt this one continues: the one served by what asked for the tool call its notice is about.
+        /// None when no single notice began it, and when the records do not lead from there to one: a guess at
+        /// a start is no ground to go on from.
         fn continued_from(
             scope: &Scope,
             session: &SessionId,
@@ -10584,10 +11189,14 @@ pub mod domain {
             let Ok(tool_call) = scope.begun_by(session, prompt) else {
                 return None;
             };
-            let Ok(call) = asking(scope, tool_call) else {
+            let Ok(asking) = asking(scope, tool_call) else {
                 return None;
             };
-            match follow(scope, &call.whole, &mut Vec::new()) {
+            let from = match asking {
+                Asking::Call(settled) => Spot::Call(&settled.whole),
+                Asking::Run(asked) => Spot::Asked(asked),
+            };
+            match follow(scope, from, &mut Vec::new()) {
                 Ok(Reached {
                     id,
                     way: Way::Records,
@@ -10602,9 +11211,13 @@ pub mod domain {
         /// Goes up from run to run; `through` takes the subagents on the way, the nearest first.
         fn follow(
             scope: &Scope,
-            whole: &Whole,
+            from: Spot<'_>,
             through: &mut Vec<AgentId>,
         ) -> Result<Reached, Stopped> {
+            let whole = match from {
+                Spot::Call(whole) => whole,
+                Spot::Asked(asked) => return go_up(scope, asked, through),
+            };
             // The call that is followed, and the run it is followed in: another than its own of a copy.
             let mut of = whole;
             let mut place = place_of(whole);
@@ -10661,10 +11274,14 @@ pub mod domain {
                 };
                 match answers {
                     Ok(Answers::Opening) => match asked_to_start(scope, &key) {
-                        Ok(call) => {
+                        Ok(Asking::Call(call)) => {
                             through.push(agent.clone());
                             place = started_in(scope, &key).map_err(stopped)?;
                             of = &call.whole;
+                        }
+                        Ok(Asking::Run(asked)) => {
+                            through.push(agent);
+                            return go_up(scope, asked, through);
                         }
                         Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => {
                             return unsaid(why, through);
@@ -10682,10 +11299,112 @@ pub mod domain {
                     Ok(Answers::Later(_)) => return Err(stopped(Stop::NotConfirmed)),
                     Ok(Answers::OtherAgent(_)) => return Err(stopped(Stop::FromOtherAgent)),
                     Ok(Answers::Untold) => return Err(stopped(Stop::AnswerUntold)),
+                    Ok(Answers::OfTurn(turn)) => {
+                        let own = Asker::Agent {
+                            id: agent,
+                            turn: turn.clone(),
+                        };
+                        return go_up(
+                            scope,
+                            &AskedIn {
+                                session: key.session,
+                                client: None,
+                                by: own,
+                            },
+                            through,
+                        );
+                    }
                     Err(Stop::AnswerNotSeen) => return unsaid(Stop::AnswerNotSeen, through),
                     Err(why) => return Err(stopped(why)),
                 }
             }
+        }
+
+        /// Goes up from the go of a run by what each go answers. It falls back to no estimate: a go names the
+        /// one its instruction was given in, or the way stops.
+        fn go_up<'a>(
+            scope: &'a Scope,
+            from: &'a AskedIn,
+            through: &mut Vec<AgentId>,
+        ) -> Result<Reached, Stopped> {
+            let mut asked = from;
+            let mut seen = BTreeSet::new();
+            loop {
+                let (agent, turn) = match &asked.by {
+                    Asker::Main(prompt) => {
+                        return Ok(Reached {
+                            id: prompt.clone(),
+                            way: Way::Records,
+                        });
+                    }
+                    Asker::Agent { id, turn } => (id, turn),
+                };
+                let stopped = |why| Stopped {
+                    why,
+                    at: Some(agent.clone()),
+                };
+                // Each step up comes to another go of a subagent, so the way ends.
+                if !seen.insert((agent, turn)) {
+                    return Err(stopped(Stop::Loops));
+                }
+                let key = AgentKey {
+                    session: asked.session.clone(),
+                    agent: agent.clone(),
+                };
+                asked = gave(scope, &key, turn).map_err(stopped)?;
+                through.push(agent.clone());
+            }
+        }
+
+        /// Who gave the subagent the instruction of a go: the run that asked for the tool call that started
+        /// it, or else the session itself that sent it a message, in the very go the instruction is told to
+        /// have been given in. What another subagent sent stops the way, as does what two tell differently.
+        fn gave<'a>(scope: &'a Scope, key: &AgentKey, turn: &TurnId) -> Result<&'a AskedIn, Stop> {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_gave(scope, key, turn);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    result.as_ref().map_or(true, |asked| scope
+                        .subagent(key)
+                        .is_some_and(|told| told
+                            .given_in(turn)
+                            .is_ok_and(|given_in| asked.by.is_in(given_in)))),
+                    "{}",
+                    "rsfx ensures failed: result.as_ref().map_or(true, |asked| scope.subagent(key).is_some_and(|told| told.given_in(turn).is_ok_and(|given_in| asked.by.is_in(given_in))))"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_gave<'a>(
+            scope: &'a Scope,
+            key: &AgentKey,
+            turn: &TurnId,
+        ) -> Result<&'a AskedIn, Stop> {
+            let subagent = scope.subagent(key).ok_or(Stop::AnswerNotSeen)?;
+            let given_in = told_or(subagent.given_in(turn), Stop::AnswerNotSeen, Stop::Disputed)?;
+            let why = match asked_to_start(scope, key) {
+                Ok(Asking::Run(asked)) if asked.by.is_in(given_in) => return Ok(asked),
+                Ok(Asking::Run(_) | Asking::Call(_)) => Stop::NotConfirmed,
+                Err(why) => why,
+            };
+            let (mut from_another, mut disputed) = (false, why == Stop::Disputed);
+            for tool_call in scope.messages_to(key) {
+                match asking(scope, tool_call) {
+                    Ok(Asking::Run(asked)) if asked.by.is_in(given_in) => match asked.by {
+                        Asker::Main(_) => return Ok(asked),
+                        Asker::Agent { .. } => from_another = true,
+                    },
+                    Ok(Asking::Run(_) | Asking::Call(_)) => {}
+                    Err(why) => disputed |= why == Stop::Disputed,
+                }
+            }
+            Err(match (disputed, from_another) {
+                (true, _) => Stop::Disputed,
+                (false, true) => Stop::FromOtherAgent,
+                (false, false) => why,
+            })
         }
 
         /// The run the call says it was made in.
@@ -10696,18 +11415,37 @@ pub mod domain {
             }
         }
 
-        /// The call that asked for the tool call.
-        fn asking<'a>(scope: &'a Scope, tool_call: &ToolCallId) -> Result<&'a Settled, Stop> {
-            let id = told_or(
-                scope.asked_by(tool_call),
-                Stop::ToolCallNotSeen,
-                Stop::Disputed,
-            )?;
-            scope.call(id).ok_or(Stop::ToolCallNotSeen)
+        /// The run that asked.
+        fn place_of_asker(by: &Asker) -> Parent {
+            match by {
+                Asker::Main(_) => Parent::Main,
+                Asker::Agent { id, .. } => Parent::Agent(id.clone()),
+            }
         }
 
-        /// The call that asked for the tool call that started the subagent.
-        fn asked_to_start<'a>(scope: &'a Scope, key: &AgentKey) -> Result<&'a Settled, Stop> {
+        /// What asked for a tool call, where a way goes on from it: a call that has a row, or a run.
+        #[derive(Clone, Copy)]
+        enum Asking<'a> {
+            Call(&'a Settled),
+            Run(&'a AskedIn),
+        }
+
+        /// What asked for the tool call.
+        fn asking<'a>(scope: &'a Scope, tool_call: &ToolCallId) -> Result<Asking<'a>, Stop> {
+            match scope.who_asked(tool_call) {
+                WhoAsked::Call(id) => scope
+                    .call(id)
+                    .map(Asking::Call)
+                    .ok_or(Stop::ToolCallNotSeen),
+                WhoAsked::Run(asked) => Ok(Asking::Run(asked)),
+                WhoAsked::Unknown(unsure) => {
+                    told_or(Err(unsure), Stop::ToolCallNotSeen, Stop::Disputed)
+                }
+            }
+        }
+
+        /// What asked for the tool call that started the subagent.
+        fn asked_to_start<'a>(scope: &'a Scope, key: &AgentKey) -> Result<Asking<'a>, Stop> {
             let subagent = scope.subagent(key).ok_or(Stop::StartNotSeen)?;
             asking(
                 scope,
@@ -10715,17 +11453,19 @@ pub mod domain {
             )
         }
 
-        /// The run that started the subagent: that of the call that asked for its start, else the one an
-        /// event names. Of a call that is told by the copy this very subagent holds, the event says it, too.
+        /// The run that started the subagent: the one that asked for its start, by a call or not, else the one
+        /// it is told to be under. Of a call that is told by the copy this very subagent holds, that says it,
+        /// too.
         fn started_in(scope: &Scope, key: &AgentKey) -> Result<Parent, Stop> {
             let why = match asked_to_start(scope, key) {
-                Ok(settled)
+                Ok(Asking::Run(asked)) => return Ok(place_of_asker(&asked.by)),
+                Ok(Asking::Call(settled))
                     if !(place_of(&settled.whole) == Parent::Agent(key.agent.clone())
                         && settled.call.is_copy_of(key)) =>
                 {
                     return Ok(place_of(&settled.whole));
                 }
-                Ok(_) => Stop::StartNotSeen,
+                Ok(Asking::Call(_)) => Stop::StartNotSeen,
                 Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => why,
                 Err(why) => return Err(why),
             };
@@ -10736,7 +11476,7 @@ pub mod domain {
         /// The run that started the subagent, a copy of a response taken for a call of the run it is of.
         fn above(scope: &Scope, key: &AgentKey) -> Result<Parent, Stop> {
             let started = started_in(scope, key)?;
-            let Ok(settled) = asked_to_start(scope, key) else {
+            let Ok(Asking::Call(settled)) = asked_to_start(scope, key) else {
                 return Ok(started);
             };
             run_of(scope, &settled.call, &settled.whole).ok_or(Stop::StartNotSeen)
@@ -10767,14 +11507,19 @@ pub mod domain {
             }
         }
 
-        /// Whether a call the session itself made in this prompt sent the subagent a message.
+        /// Whether the session itself sent the subagent a message in this prompt.
         fn sent(scope: &Scope, to: &AgentKey, prompt: &PromptId) -> bool {
             scope.messages_to(to).any(|tool_call| {
-                let Ok(settled) = asking(scope, tool_call) else {
+                let Ok(asking) = asking(scope, tool_call) else {
                     return false;
                 };
-                settled.whole.carried_prompt.as_ref() == Some(prompt)
-                    && run_of(scope, &settled.call, &settled.whole) == Some(Parent::Main)
+                match asking {
+                    Asking::Call(settled) => {
+                        settled.whole.carried_prompt.as_ref() == Some(prompt)
+                            && run_of(scope, &settled.call, &settled.whole) == Some(Parent::Main)
+                    }
+                    Asking::Run(asked) => asked.by == Asker::Main(prompt.clone()),
+                }
             })
         }
 
@@ -10865,9 +11610,43 @@ pub mod domain {
             let Run::Agent { id, .. } = &whole.run else {
                 return None;
             };
+            starter(scope, &whole.session, id)
+        }
+
+        /// The tool call that started the subagent that asked for a tool call.
+        pub fn asker_started_by<'a>(scope: &'a Scope, asked: &AskedIn) -> Option<&'a ToolCallId> {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_asker_started_by(scope, asked);
+            #[cfg(debug_assertions)]
+            {
+                assert!(
+                    result.is_none() || !matches!(asked.by, Asker::Main(_)),
+                    "{}",
+                    "rsfx ensures failed: result.is_none() || !matches!(asked.by, Asker::Main(_))"
+                );
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        fn __rsfx_body_asker_started_by<'a>(
+            scope: &'a Scope,
+            asked: &AskedIn,
+        ) -> Option<&'a ToolCallId> {
+            let Asker::Agent { id, .. } = &asked.by else {
+                return None;
+            };
+            starter(scope, &asked.session, id)
+        }
+
+        /// The tool call that started the subagent, when one is named and no other.
+        fn starter<'a>(
+            scope: &'a Scope,
+            session: &SessionId,
+            agent: &AgentId,
+        ) -> Option<&'a ToolCallId> {
             let key = AgentKey {
-                session: whole.session.clone(),
-                agent: id.clone(),
+                session: session.clone(),
+                agent: agent.clone(),
             };
             let Ok(tool_call) = scope.subagent(&key)?.starter() else {
                 return None;
@@ -10876,7 +11655,7 @@ pub mod domain {
         }
 
         /// What the one who made the tool call was working on: the prompt, of a session itself; the
-        /// subagent, of one. None while the call that asked for it is not known.
+        /// subagent, of one. None while it is not known who asked for it.
         pub fn made_with(scope: &Scope, tool_call: &ToolCallId) -> Option<Subject> {
             #[allow(clippy::let_unit_value)]
             let result = __rsfx_body_made_with(scope, tool_call);
@@ -10890,21 +11669,27 @@ pub mod domain {
                     "rsfx ensures failed: result.as_ref().is_none_or(|on| matches!(on, Subject::Prompt(_) | Subject::Agent(_)))"
                 );
                 assert!(
-                    result.is_none() || scope.asked_by(tool_call).is_ok(),
+                    result.is_none() || !matches!(scope.who_asked(tool_call), WhoAsked::Unknown(_)),
                     "{}",
-                    "rsfx ensures failed: result.is_none() || scope.asked_by(tool_call).is_ok()"
+                    "rsfx ensures failed: result.is_none() || !matches!(scope.who_asked(tool_call), WhoAsked::Unknown(_))"
                 );
             }
             result
         }
         #[allow(dead_code, clippy::all)]
         fn __rsfx_body_made_with(scope: &Scope, tool_call: &ToolCallId) -> Option<Subject> {
-            let Ok(settled) = asking(scope, tool_call) else {
+            let Ok(asking) = asking(scope, tool_call) else {
                 return None;
             };
-            match run_of(scope, &settled.call, &settled.whole)? {
-                Parent::Main => settled.whole.carried_prompt.clone().map(Subject::Prompt),
-                Parent::Agent(id) => Some(Subject::Agent(id)),
+            match asking {
+                Asking::Call(settled) => match run_of(scope, &settled.call, &settled.whole)? {
+                    Parent::Main => settled.whole.carried_prompt.clone().map(Subject::Prompt),
+                    Parent::Agent(id) => Some(Subject::Agent(id)),
+                },
+                Asking::Run(asked) => Some(match &asked.by {
+                    Asker::Main(prompt) => Subject::Prompt(prompt.clone()),
+                    Asker::Agent { id, .. } => Subject::Agent(id.clone()),
+                }),
             }
         }
 
@@ -10980,9 +11765,201 @@ pub mod domain {
             holds && carried_by_a_copy_alone && of(&records.turned()).as_ref() == Some(&there)
         }
 
+        /// Whatever is told of the goes, in any order and any number of times: the prompt is told only when
+        /// each step up is, by one source or by several that say the same, and never by the line of the call.
+        #[cfg(test)]
+        fn prop_the_way_by_goes_is_the_same_in_any_order(told: Vec<u8>) -> bool {
+            #[allow(clippy::let_unit_value)]
+            let result = __rsfx_body_prop_the_way_by_goes_is_the_same_in_any_order(told);
+            #[cfg(debug_assertions)]
+            {
+                assert!(result, "{}", "rsfx ensures failed: result");
+            }
+            result
+        }
+        #[allow(dead_code, clippy::all)]
+        #[cfg(test)]
+        fn __rsfx_body_prop_the_way_by_goes_is_the_same_in_any_order(told: Vec<u8>) -> bool {
+            let call = || Records::new().call_of_go("c", "b", "b1", Some("root"));
+            let tell = |told: &mut dyn Iterator<Item = &u8>| {
+                told.fold(call(), |records, fact| match fact % 8 {
+                    0 => records.given("b", "b1", "a1"),
+                    1 => records.started("b", "of_b"),
+                    2 => records.asked_within("of_b", Some("a"), "a1", |_| {}),
+                    3 => records.given("a", "a1", "p"),
+                    4 => records.started("a", "of_a"),
+                    5 => records.asked_within("of_a", None, "p", |_| {}),
+                    6 => records.given("a", "a1", "q"),
+                    _ => records.starts("a", |told| told.began_in(PromptId::known("begun"))),
+                })
+            };
+            let of = |records: &Records| {
+                let scope = records.scope();
+                scope
+                    .call(&CallId::known("c"))
+                    .map(|settled| served(&scope, &settled.whole))
+            };
+            let there = of(&tell(&mut told.iter()));
+            let is_told = |fact: u8| told.iter().any(|one| one % 8 == fact);
+            let leads = (0..6).all(is_told) && !is_told(6);
+            let expected = match &there {
+                Some(Served::Prompt {
+                    id, way, through, ..
+                }) => leads && id.as_str() == "p" && *way == Way::Records && through.len() == 2,
+                Some(Served::Stopped { at, .. }) => !leads && at.is_some(),
+                None => false,
+            };
+            expected && there == of(&tell(&mut told.iter().rev()).turned())
+        }
+
         #[cfg(test)]
         mod tests {
             use super::*;
+
+            /// `rsfx test` tries the property with many more; this keeps it in `cargo test`: every set of facts.
+            #[test]
+            fn the_way_by_goes_holds_for_every_set_of_facts() {
+                for set in 0..=u8::MAX {
+                    assert!(prop_the_way_by_goes_is_the_same_in_any_order(
+                        (0..8).filter(|fact| set >> fact & 1 == 1).collect()
+                    ));
+                }
+            }
+
+            /// The session starts `a` in the prompt `p`, and `c` is a call of the go `a1` it began with.
+            fn child() -> Records {
+                let records = Records::new()
+                    .call_of_go("c", "a", "a1", Some("root"))
+                    .started("a", "of_a");
+                records
+                    .asked_within("of_a", None, "p", |_| {})
+                    .given("a", "a1", "p")
+            }
+
+            /// What a go answers is told by the go it was given in and a tool call of that go.
+            #[test]
+            fn a_go_answers_the_run_that_started_the_subagent_or_the_session_that_wrote_to_it() {
+                assert_eq!(served_by(&child(), "c"), at("p", vec![agent("a")]));
+                assert_eq!(line(&child(), "c"), [agent("a")]);
+                // A subagent of it, and a call of that one.
+                let below = child()
+                    .call_of_go("d", "b", "b1", Some("root"))
+                    .started("b", "of_b")
+                    .given("b", "b1", "a1");
+                let below = below.asked_within("of_b", Some("a"), "a1", |_| {});
+                assert_eq!(
+                    served_by(&below, "d"),
+                    at("p", vec![agent("b"), agent("a")])
+                );
+                assert_eq!(line(&below, "d"), [agent("b"), agent("a")]);
+                // A later instruction, in the prompt it was sent in and also after the next one began.
+                let later = child()
+                    .call_of_go("e", "a", "a2", Some("root"))
+                    .given("a", "a2", "q");
+                assert_eq!(served_by(&later, "e"), stopped(Stop::NotConfirmed, "a"));
+                let later =
+                    later
+                        .sent_within("message", None, "q", "a")
+                        .call("next", None, Some("after"));
+                assert_eq!(served_by(&later, "e"), at("q", vec![agent("a")]));
+                assert_eq!(served_by(&later, "c"), at("p", vec![agent("a")]));
+                // Started and written to in one go.
+                let both = child().sent_within("message", None, "p", "a");
+                assert_eq!(served_by(&both, "c"), at("p", vec![agent("a")]));
+            }
+
+            /// REQ-59, ADR-149: none of these is an instruction the way goes on from.
+            #[test]
+            fn what_another_subagent_sent_stops_the_way_of_a_go() {
+                // One that was started by another run.
+                let other = child()
+                    .call_of_go("d", "a", "a2", None)
+                    .given("a", "a2", "z1")
+                    .sent_within("m", Some("z"), "z1", "a");
+                assert_eq!(served_by(&other, "d"), stopped(Stop::FromOtherAgent, "a"));
+                // `b`, which `a` started, writes to `a`.
+                let up = child()
+                    .started("b", "of_b")
+                    .asked_within("of_b", Some("a"), "a1", |_| {})
+                    .given("b", "b1", "a1");
+                let up = up
+                    .call_of_go("d", "a", "a2", None)
+                    .given("a", "a2", "b1")
+                    .sent_within("m", Some("b"), "b1", "a");
+                assert_eq!(served_by(&up, "d"), stopped(Stop::FromOtherAgent, "a"));
+            }
+
+            /// ADR-149: a way that stops says why, and takes neither the prompt on the line of the call nor the
+            /// one the subagent began in.
+            #[test]
+            fn a_go_of_which_a_step_is_missing_stops_and_says_why() {
+                let call = || {
+                    Records::new()
+                        .call_of_go("c", "a", "a1", Some("root"))
+                        .began("a", "begun")
+                };
+                assert_eq!(served_by(&call(), "c"), stopped(Stop::AnswerNotSeen, "a"));
+                let given = || call().given("a", "a1", "p");
+                assert_eq!(served_by(&given(), "c"), stopped(Stop::StartNotSeen, "a"));
+                let started = || given().started("a", "of_a");
+                assert_eq!(
+                    served_by(&started(), "c"),
+                    stopped(Stop::ToolCallNotSeen, "a")
+                );
+                // The record of the run above comes later.
+                let whole = || started().asked_within("of_a", None, "p", |_| {});
+                assert_eq!(served_by(&whole(), "c"), at("p", vec![agent("a")]));
+                // Two are told on a step.
+                assert_eq!(
+                    served_by(&whole().given("a", "a1", "q"), "c"),
+                    stopped(Stop::Disputed, "a")
+                );
+                assert_eq!(
+                    served_by(&whole().started("a", "other"), "c"),
+                    stopped(Stop::Disputed, "a")
+                );
+                let twice = whole().asked_within("of_a", None, "q", |_| {});
+                assert_eq!(served_by(&twice, "c"), stopped(Stop::Disputed, "a"));
+                // Goes that lead back to one another end.
+                let round = Records::new()
+                    .call_of_go("c", "a", "a1", None)
+                    .started("a", "of_a")
+                    .given("a", "a1", "b1");
+                let round = round
+                    .asked_within("of_a", Some("b"), "b1", |_| {})
+                    .started("b", "of_b")
+                    .given("b", "b1", "a1");
+                let round = round.asked_within("of_b", Some("a"), "a1", |_| {});
+                assert_eq!(served_by(&round, "c"), stopped(Stop::Loops, "a"));
+            }
+
+            #[test]
+            fn a_tool_call_a_run_asked_for_is_told_by_that_run() {
+                let records = child()
+                    .asked_within("t", Some("a"), "a1", |_| {})
+                    .asked_within("u", None, "p", |_| {});
+                let scope = records.scope();
+                let of = |id| match scope.who_asked(&ToolCallId::known(id)) {
+                    WhoAsked::Run(asked) => (
+                        served_in(&scope, asked),
+                        asker_started_by(&scope, asked).cloned(),
+                    ),
+                    other @ (WhoAsked::Call(_) | WhoAsked::Unknown(_)) => panic!("{other:?}"),
+                };
+                assert_eq!(
+                    of("t"),
+                    (at("p", vec![agent("a")]), Some(ToolCallId::known("of_a")))
+                );
+                assert_eq!(of("u"), (at("p", Vec::new()), None));
+                let made = |id| made_with(&scope, &ToolCallId::known(id));
+                assert_eq!(
+                    (made("t"), made("u")),
+                    (
+                        Some(Subject::Agent(agent("a"))),
+                        Some(Subject::Prompt(prompt("p")))
+                    )
+                );
+            }
 
             fn agent(id: &'static str) -> AgentId {
                 AgentId::known(id)
@@ -11395,6 +12372,9 @@ pub mod domain {
         //! a call       worked on ──> made in ──> worked on by the calls of the prompt ──> branch
         //! a tool call  what it worked on itself ──> else what its call served
         //!
+        //! What a tool call worked on that a run asked for, by no call that is known, counts among what the
+        //! calls of the prompt did which that run served.
+        //!
         //! a step that names a worktree or a branch decides: one ──> One; more ──> Several
         //! a step that tells of repositories alone:          one ──> a later step can name what was worked
         //!                                                           on in this repository, and in no other
@@ -11416,9 +12396,9 @@ pub mod domain {
 
         use super::evidence::Strength;
 
-        use super::route::Served;
+        use super::route::{Served, served_in};
 
-        use super::scope::{Scope, Settled};
+        use super::scope::{Scope, Settled, WhoAsked};
 
         use super::seen::{Say, Stand, Stood};
 
@@ -11655,9 +12635,9 @@ pub mod domain {
                 #[cfg(debug_assertions)]
                 {
                     assert!(
-                        result.prompts.len() <= served.len(),
+                        result.prompts.len() <= served.len() + scope.tool_calls().count(),
                         "{}",
-                        "rsfx ensures failed: result.prompts.len() <= served.len()"
+                        "rsfx ensures failed: result.prompts.len() <= served.len() + scope.tool_calls().count()"
                     );
                 }
                 result
@@ -11674,8 +12654,22 @@ pub mod domain {
                     }
                 }
                 for tool_call in scope.tool_calls() {
-                    let has_a_row =
-                        matches!(scope.asked_by(tool_call), Ok(id) if scope.call(id).is_some());
+                    let has_a_row = match scope.who_asked(tool_call) {
+                        WhoAsked::Call(id) => scope.call(id).is_some(),
+                        WhoAsked::Run(asked) => {
+                            let places = scope.worked_on_by(tool_call);
+                            // The way is asked for only where there is something to add.
+                            let served = (!places.is_empty()).then(|| served_in(scope, asked));
+                            if let Some(prompt) = served.as_ref().and_then(Served::prompt) {
+                                aims.prompts
+                                    .entry(prompt.clone())
+                                    .or_default()
+                                    .extend(places);
+                            }
+                            false
+                        }
+                        WhoAsked::Unknown(_) => false,
+                    };
                     if !has_a_row {
                         aims.of_no_call
                             .insert(tool_call.clone(), scope.worked_on_by(tool_call));
@@ -11776,7 +12770,7 @@ pub mod domain {
         }
 
         #[cfg(test)]
-        use super::call::{Answers, Site};
+        use super::call::{Answers, Site, ToolUse};
 
         #[cfg(test)]
         use super::label::Placed;
@@ -12019,10 +13013,12 @@ pub mod domain {
                     (id.to_string(), aims.of_call(settled, &served[id]))
                 });
                 let tool_calls = scope.tool_calls().map(|tool_call| {
-                    let id = scope.asked_by(tool_call).unwrap();
-                    let of = scope
-                        .call(id)
-                        .map(|settled| (settled, &served[&settled.whole.id]));
+                    let call = match scope.who_asked(tool_call) {
+                        WhoAsked::Call(id) => scope.call(id),
+                        WhoAsked::Run(_) => None,
+                        WhoAsked::Unknown(why) => panic!("{tool_call}: {why:?}"),
+                    };
+                    let of = call.map(|settled| (settled, &served[&settled.whole.id]));
                     (tool_call.to_string(), aims.of_tool_call(tool_call, of))
                 });
                 Worked {
@@ -12295,6 +13291,111 @@ pub mod domain {
                     ("prompt", vec![(None, Some("w"))])
                 );
                 assert_eq!(made.calls["later"], Aim::Untold);
+            }
+
+            /// REQ-70: the work of a prompt is also told by the tool calls a run asked for, by no call that is
+            /// known: the session itself began in the main checkout, and worked in a worktree.
+            #[test]
+            fn what_a_run_worked_on_tells_of_the_prompt_it_served() {
+                let at = |name| {
+                    move |told: &mut ToolUse| {
+                        told.worked_on(
+                            WorkPlace::of(
+                                HERE.map(RepoName::known),
+                                Some(WorktreeName::known(name)),
+                            )
+                            .unwrap(),
+                        )
+                    }
+                };
+                let one = || {
+                    let records = Records::new().call("asks", None, Some("p")).stood(
+                        "asks",
+                        (HERE, None),
+                        Some("main"),
+                    );
+                    let records = records.asked_within("t", None, "p", at("w")).asked_within(
+                        "start",
+                        None,
+                        "p",
+                        |_| {},
+                    );
+                    // A subagent the prompt started works there too, and its line names another prompt.
+                    let records = records
+                        .started("a", "start")
+                        .given("a", "a1", "p")
+                        .call_of_go("sub", "a", "a1", Some("late"));
+                    records.asked_within("u", Some("a"), "a1", at("w"))
+                };
+                let made = all(&one());
+                for call in ["asks", "sub"] {
+                    assert_eq!(
+                        told(&made.calls[call]),
+                        ("prompt", vec![(HERE, Some("w"))]),
+                        "{call}"
+                    );
+                    assert_eq!(
+                        tags(&made.calls[call]),
+                        ["worktree:w", "repo:r/here"],
+                        "{call}"
+                    );
+                }
+                // A tool call has what it worked on itself, and nothing of the prompt.
+                assert_eq!(
+                    told(&made.tool_calls["t"]),
+                    ("worked on", vec![(HERE, Some("w"))])
+                );
+                assert_eq!(made.tool_calls["start"], Aim::Untold);
+                // Two worktrees: neither is chosen.
+                let two = all(&one().asked_within("v", None, "p", at("x")));
+                assert_eq!(
+                    told(&two.calls["asks"]),
+                    ("prompt", vec![(HERE, Some("w")), (HERE, Some("x"))])
+                );
+                assert!(tags(&two.calls["asks"]).is_empty());
+            }
+
+            /// The call `c`, and the tool calls its run asked for, by no call that is known, seen where these
+            /// say. One that says none was seen by no hook.
+            fn within(seen: &[(&'static str, Option<&'static str>)]) -> Records {
+                let records = record(Records::new().call("c", None, Some("p")), "g", None, R);
+                seen.iter().fold(records, |records, &(tool_call, branch)| {
+                    let records = records.asked_within(tool_call, None, "p", |_| {});
+                    match branch {
+                        Some(branch) => records.saw(tool_call, Some("p"), stand(branch, "-", R)),
+                        None => records,
+                    }
+                })
+            }
+
+            /// ADR-180: a call that names no tool call was made at one of the places of its run, where all that
+            /// the run is told to have asked for was seen. Else the record alone counts.
+            #[test]
+            fn a_run_whose_calls_name_no_tool_call_has_to_be_seen_whole() {
+                let record_alone = ["g", "", "acme/r"];
+                let tags = ["branch:g", "repo:acme/r"];
+                let stays = end(within(&[("t1", Some("f")), ("t2", Some("f"))]), "f", "-", R);
+                check(
+                    23,
+                    &stays,
+                    ["f", "", "acme/r"],
+                    &["branch:f", "repo:acme/r"],
+                );
+                let moved = end(
+                    within(&[("t1", Some("main")), ("t2", Some("f"))]),
+                    "f",
+                    "-",
+                    R,
+                );
+                let (row, _) = placed(&moved, "c");
+                assert_eq!(row[0], "", "case 24");
+                check(
+                    25,
+                    &end(within(&[("t1", Some("f")), ("lost", None)]), "f", "-", R),
+                    record_alone,
+                    &tags,
+                );
+                check(26, &within(&[("t1", Some("f"))]), record_alone, &tags);
             }
 
             /// The fields of the row of a call, `""` for one left unsaid, and the tags of its work.
@@ -12593,7 +13694,7 @@ pub mod domain {
     /// The labels that hold, each on what it reaches.
     pub mod standing {
         //! The labels that hold, each on what it reaches in a scope. A label given with a tool call is on what
-        //! that was made in: as the call that asked for it says, else as the hook does; when the two differ
+        //! that was made in: as who asked for it says, a call or a run, else as the hook does; when the two differ
         //! it waits. So two sets can come to one subject, and `label::holding` says which label holds.
 
         use std::collections::{BTreeMap, BTreeSet};
@@ -12902,7 +14003,8 @@ pub mod domain {
         //! tags      all of them: of each of these, of its account, and of the work it served
         //! ```
         //!
-        //! A tool call has its own label nearer than all of these, which are those of its call. The commits
+        //! A tool call has its own label nearer than all of these, which are those of its call. One that a run
+        //! asked for, by no call that is known, has its own alone, and says the run and the prompt. The commits
         //! it made are facts and not labels: they give no account and no tag. None says that no record names
         //! one, not that none was made.
 
@@ -12910,7 +14012,7 @@ pub mod domain {
 
         use super::aim::{Aim, Aims, One};
 
-        use super::call::{Commit, Paths, Ran, Run, Site, Whole};
+        use super::call::{AskedIn, Commit, Paths, Ran, Run, Site, Whole};
 
         use super::evidence::Strength;
 
@@ -12924,13 +14026,15 @@ pub mod domain {
 
         use super::reading::Reading;
 
-        use super::route::{Served, carried, lineage, served, started_by};
+        use super::route::{
+            Served, asker_started_by, carried, lineage, served, served_in, started_by,
+        };
 
         use super::rules::{Field, Observed, OfRun, When};
 
         use super::ruling::{Gives, Ruling, Verdict};
 
-        use super::scope::{Scope, Settled};
+        use super::scope::{Scope, Settled, WhoAsked};
 
         use super::standing::Standing;
 
@@ -13038,12 +14142,30 @@ pub mod domain {
             pub marks: Marks,
         }
 
+        /// What a row says of who asked for its tool call. `started_by` is the tool call that started the
+        /// subagent, where one asked.
+        #[derive(Clone, Debug)]
+        pub enum AskedBy {
+            Call {
+                whole: Whole,
+                served: Served,
+                started_by: Option<ToolCallId>,
+            },
+            /// A run, and it is not said by which of its calls.
+            Run {
+                asked: AskedIn,
+                served: Served,
+                started_by: Option<ToolCallId>,
+            },
+            Unknown,
+        }
+
         /// The row of a tool call: its tokens are on the row of its call.
         #[derive(Clone, Debug)]
         pub struct ToolCallRow {
             pub id: ToolCallId,
             pub tool: Option<ToolName>,
-            pub asked_by: Option<(Whole, Served, Option<ToolCallId>)>,
+            pub asked_by: AskedBy,
             pub made: Vec<Commit>,
             pub work: Aim,
             pub marks: Marks,
@@ -13192,11 +14314,11 @@ pub mod domain {
             }
 
             fn tool_call_row(&self, id: ToolCallId) -> Row {
+                let who = self.scope.who_asked(&id);
                 // That no call, or more than one, is told to have asked for it is `Why::NoCall`.
-                let call = if let Ok(call) = self.scope.asked_by(&id) {
-                    self.scope.call(call)
-                } else {
-                    None
+                let call = match who {
+                    WhoAsked::Call(call) => self.scope.call(call),
+                    WhoAsked::Run(_) | WhoAsked::Unknown(_) => None,
                 };
                 let asked_by = call.map(|settled| (settled, self.served(settled)));
                 let of = asked_by
@@ -13205,10 +14327,25 @@ pub mod domain {
                 let work = self.aims.of_tool_call(&id, of);
                 let marks = self.marks(vec![Subject::ToolCall(id.clone())], of, &work);
                 let (tool, made) = (self.scope.tool_of(&id).cloned(), self.scope.made_by(&id));
-                let asked_by = asked_by.map(|(settled, served)| {
-                    let started_by = started_by(self.scope, &settled.whole).cloned();
-                    (settled.whole.clone(), served, started_by)
-                });
+                let asked_by = match (asked_by, who) {
+                    (Some((settled, served)), _) => {
+                        let started_by = started_by(self.scope, &settled.whole).cloned();
+                        AskedBy::Call {
+                            whole: settled.whole.clone(),
+                            served,
+                            started_by,
+                        }
+                    }
+                    (None, WhoAsked::Run(asked)) => {
+                        let started_by = asker_started_by(self.scope, asked).cloned();
+                        AskedBy::Run {
+                            asked: asked.clone(),
+                            served: served_in(self.scope, asked),
+                            started_by,
+                        }
+                    }
+                    (None, WhoAsked::Call(_) | WhoAsked::Unknown(_)) => AskedBy::Unknown,
+                };
                 Row::ToolCall(Box::new(ToolCallRow {
                     id,
                     tool,
@@ -13510,7 +14647,10 @@ pub mod domain {
         }
 
         #[cfg(test)]
-        use super::call::{Answers, Call, How, Path, Source as From, Statement, Tokens, Unasked};
+        use super::call::{
+            Answers, Asker, Call, How, Named, Path, Source as From, Statement, Tokens, ToolUse,
+            Unasked, WorkPlace,
+        };
 
         #[cfg(test)]
         use super::chart::{Carried, Change, Chart, Owner, Signed};
@@ -13534,7 +14674,9 @@ pub mod domain {
         use super::standing::{Given, Waiting};
 
         #[cfg(test)]
-        use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId};
+        use super::words::{
+            AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId, WorktreeName,
+        };
 
         /// The set of what was asked for at a moment that is the id of the label, and what the hook says the
         /// tool call was made in.
@@ -13644,6 +14786,7 @@ pub mod domain {
                             cache_write: 0,
                             cache_write_split: None,
                         },
+                        client: None,
                     });
                 }
                 told
@@ -14338,7 +15481,7 @@ pub mod domain {
                         how: None
                     }]
                 );
-                assert!(row.asked_by.is_none() && row.marks.tags.is_empty());
+                assert!(matches!(row.asked_by, AskedBy::Unknown) && row.marks.tags.is_empty());
                 assert_eq!(all(&records, &[], &desk(vec![], vec![])).len(), 1);
             }
 
@@ -14355,7 +15498,7 @@ pub mod domain {
                         how: Some(How::New)
                     }]
                 );
-                assert!(row.asked_by.is_none());
+                assert!(matches!(row.asked_by, AskedBy::Unknown));
                 assert_eq!(
                     (row.marks.placed.clone(), tags(&row.marks)),
                     (Placed::Unlabelled(Why::NoCall), vec!["mine"])
@@ -14364,11 +15507,83 @@ pub mod domain {
                 // Its call is told later: the commit is of that call's tool call, and there is one row of it.
                 let records = records.call("c", None, Some("p")).asked("c", "t");
                 let row = tool_row(&records, &sets, "t");
-                assert_eq!(
-                    (row.made.len(), row.asked_by.unwrap().0.id),
-                    (1, CallId::known("c"))
-                );
+                let AskedBy::Call { whole, .. } = row.asked_by else {
+                    panic!("no call")
+                };
+                assert_eq!((row.made.len(), whole.id), (1, CallId::known("c")));
                 assert_eq!(all(&records, &sets, &desk(vec![], vec![])).len(), 2);
+            }
+
+            /// ADR-156: where the call is not known the row has its own labels alone. It says the run and the
+            /// prompt all the same, and only the work it did itself.
+            #[test]
+            fn a_tool_call_a_run_asked_for_says_the_run_and_has_its_own_labels_alone() {
+                let worked = |told: &mut ToolUse| {
+                    told.worked_on(WorkPlace::Worktree(Named {
+                        name: WorktreeName::known("w"),
+                        repo: None,
+                    }))
+                };
+                let records = Records::new()
+                    .call("main", None, Some("p"))
+                    .asked_within("t1", None, "p", worked)
+                    .asked_within("start", None, "p", |_| {})
+                    .started("a", "start")
+                    .given("a", "a1", "p")
+                    .call_of_go("sub", "a", "a1", Some("late"))
+                    .asked_within("t2", Some("a"), "a1", |_| {});
+                let sets = [
+                    tagged(1, Subject::Prompt(prompt("p")), "of_prompt"),
+                    tagged(2, Subject::Agent(agent("a")), "of_agent"),
+                    tagged(3, Subject::ToolCall(tool("t2")), "own"),
+                ];
+                let row = tool_row(&records, &sets, "t2");
+                let AskedBy::Run {
+                    asked,
+                    served,
+                    started_by,
+                } = &row.asked_by
+                else {
+                    panic!("{:?}", row.asked_by)
+                };
+                assert_eq!(
+                    (served.prompt(), started_by),
+                    (Some(&prompt("p")), &Some(tool("start")))
+                );
+                assert!(matches!(&asked.by, Asker::Agent { id, .. } if *id == agent("a")));
+                // Neither the labels of the prompt and of the subagent, nor the work of the prompt.
+                assert_eq!((tags(&row.marks), &row.work), (vec!["own"], &Aim::Untold));
+                assert_eq!(row.marks.placed, Placed::Unlabelled(Why::NoCall));
+                assert_eq!(tags(&tool_row(&records, &sets, "t1").marks), ["worktree:w"]);
+                // The calls take them.
+                assert_eq!(
+                    tags(&self::row(&records, &sets, "sub").marks),
+                    ["of_agent", "of_prompt", "worktree:w"]
+                );
+            }
+
+            /// REQ-57: a label given with a tool call a run asked for waits for a call of that run, and is then
+            /// on what the run was working on.
+            #[test]
+            fn a_label_given_with_a_tool_call_of_a_run_is_on_that_run() {
+                let sets = [tagged(1, Subject::MadeWith(tool("t")), "x")];
+                let alone = Records::new().asked_within("t", None, "p", |_| {});
+                assert_eq!(waiting(&alone, &sets), 1);
+                let records = alone
+                    .call("c", None, Some("p"))
+                    .call("other", None, Some("q"));
+                assert_eq!(waiting(&records, &sets), 0);
+                assert_eq!(tags(&row(&records, &sets, "c").marks), ["x"]);
+                assert!(tags(&row(&records, &sets, "other").marks).is_empty());
+                // The hook says another place: it waits.
+                let elsewhere = Some(PlacedIn::InPrompt(prompt("q")));
+                let sets = [set_of(
+                    1,
+                    Subject::MadeWith(tool("t")),
+                    Asked::Tag(tag("x")),
+                    elsewhere,
+                )];
+                assert_eq!(waiting(&records, &sets), 1);
             }
 
             /// REQ-70, REQ-63: a label of a user stands beside, the account is not touched, and a group
@@ -14609,7 +15824,7 @@ pub mod ports {
             &self,
             sessions: &BTreeSet<SessionId>,
         ) -> Result<BTreeSet<Sighting>, RepositoryFailed>;
-        /// Every session a call is told in.
+        /// Every session a call is told in, or a tool call is told to have been asked for in.
         fn sessions(&self) -> Result<BTreeSet<SessionId>, RepositoryFailed>;
         /// The prompts a session itself made a call in at this moment or later, the one of the last call
         /// first. How many calls other sessions made costs nothing.
@@ -14627,15 +15842,19 @@ pub mod ports {
         /// The calls no path told of: a tool call alone names them.
         fn only_named(&self) -> Result<BTreeSet<CallId>, RepositoryFailed>;
         /// What one id ties: the sessions of a call that is told in more than one; those of a notice and
-        /// of the calls that asked for the tool call it is about; and the sessions of all calls that are
-        /// said to have asked for one tool call, with those of the calls that no path told of.
+        /// of the calls and the runs that asked for the tool call it is about; and the sessions of all
+        /// calls and runs that are said to have asked for one tool call, with those of the calls that no
+        /// path told of.
         fn shared(&self) -> Result<Vec<Family>, RepositoryFailed>;
         /// The calls told in these sessions.
         fn of_sessions(
             &self,
             sessions: &BTreeSet<SessionId>,
         ) -> Result<Vec<Call>, RepositoryFailed>;
-        /// What is told of tool calls beside a call that asked for them. The call can be held.
+        /// What is told of the tool calls that a run of these sessions asked for, with where that was: but
+        /// for their commits, which `unasked` has. How many there are in other sessions costs nothing.
+        fn asked_in(&self, sessions: &BTreeSet<SessionId>) -> Result<Unasked, RepositoryFailed>;
+        /// The commits that are told of tool calls beside a call that asked for them. The call can be held.
         fn unasked(&self) -> Result<Unasked, RepositoryFailed>;
         /// The inputs that could not be read and were not read since, each once.
         fn unread(&self) -> Result<Vec<Unread>, RepositoryFailed>;
@@ -15611,8 +16830,10 @@ pub mod app {
         //! for each family: its calls and subagents ─> Scope ─> Standing ─> rows ─> out ─> let go
         //! ```
         //!
-        //! What is told of tool calls beside the calls that asked for them is little, and is read once: each
-        //! family takes out what is of its calls, and the last one has what is left.
+        //! The commits that are told of tool calls beside the calls that asked for them are few, and are read
+        //! once: each family takes out what is of its calls and of the tool calls its runs asked for, and the
+        //! last one has what is left. What else is told of the tool calls of a run is much, and is read for each
+        //! family by itself.
 
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -15693,11 +16914,14 @@ pub mod app {
             for family in families(all, &__eff_CallRepository.shared()?) {
                 let mut calls = __eff_CallRepository.of_sessions(&family.sessions)?;
                 calls.extend(__eff_CallRepository.held(&family.only_named)?);
-                let ours = if family.sessions.is_empty() {
+                let mut ours = __eff_CallRepository.asked_in(&family.sessions)?;
+                // A commit of one of these is of the same row.
+                ours.join(unasked.taken_of(&ours));
+                ours.join(if family.sessions.is_empty() {
                     std::mem::take(&mut unasked)
                 } else {
                     unasked.asked_by(&calls)
-                };
+                });
                 let subagents = __eff_SubagentRepository.of_sessions(&family.sessions)?;
                 let seen = Sightings::of(__eff_CallRepository.seen_in(&family.sessions)?);
                 write_scope(
@@ -15879,7 +17103,7 @@ pub mod app {
             Ok(__eff_CallRepository.unread()?)
         }
 
-        /// The sessions a call is told in.
+        /// The sessions a call is told in, or a tool call is told to have been asked for in.
         pub fn sessions(
             __eff_CallRepository: &dyn CallRepository,
         ) -> Result<BTreeSet<SessionId>, Stopped> {

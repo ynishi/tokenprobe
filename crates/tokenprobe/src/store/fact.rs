@@ -204,6 +204,58 @@ facts! {
         worktree: Option<String>,
         repo: Option<String>,
     }
+    /// What one record or one event says of a call of a client that is named. The columns up to the
+    /// client are those of [`Fact::Statement`].
+    ClientStatement = "client_statement" of Call {
+        call: String,
+        path: String,
+        session: String,
+        agent: Option<String>,
+        agent_name: Option<String>,
+        prompt: Option<String>,
+        model: Option<String>,
+        purpose: Option<String>,
+        at_unix_nanos: Option<i64>,
+        reported_cost: Option<String>,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        five_minutes: Option<u64>,
+        one_hour: Option<u64>,
+        client: String,
+        provider: Option<String>,
+    }
+    /// The go of a subagent whose instruction a call answers.
+    InTurn = "in_turn" of Call {
+        call: String,
+        session: String,
+        agent: String,
+        turn: String,
+    }
+    /// The run that asked for a tool call, where it is not said by which call. It is of no one call.
+    AskedIn = "asked_in" of Call {
+        session: String,
+        tool_call: String,
+        client: Option<String>,
+        agent: Option<String>,
+        turn: String,
+    }
+    /// One thing of a tool call of which it is not said which call asked for it.
+    AskedDid = "asked_did" of Call {
+        tool_call: String,
+        tool: Option<String>,
+        worktree: Option<String>,
+        repo: Option<String>,
+        sent_to: Option<String>,
+    }
+    /// The go of a run in which the instruction of a go of a subagent was given.
+    GivenIn = "given_in" of Subagent {
+        session: String,
+        agent: String,
+        turn: String,
+        in_turn: String,
+    }
     /// That there is a subagent.
     Subagent = "subagent" of Subagent {
         session: String,
@@ -278,10 +330,17 @@ pub(crate) mod samples {
 
     /// Facts that together have a value in every column of every table. Each is with its digest, as
     /// it was before facts were written to an event log; an unread input has none, and what was seen
-    /// came after that.
+    /// and what is told with a client or a run came after that.
     pub(crate) fn every() -> Vec<(Fact, Option<&'static str>)> {
         let text = |text: &str| text.to_string();
         let some = |text: &str| Some(text.to_string());
+        let did = |tool, worktree: Option<String>, sent_to| Fact::AskedDid {
+            tool_call: text("t"),
+            tool,
+            repo: worktree.as_ref().map(|_| text("repo")),
+            worktree,
+            sent_to,
+        };
         vec![
             (
                 Fact::Statement {
@@ -464,6 +523,60 @@ pub(crate) mod samples {
                     prompt: text("p"),
                 },
                 Some("9e1701a2b9029888be955876415de24554fb93b806fa491cd14e1ffa79b72ca4"),
+            ),
+            (
+                Fact::ClientStatement {
+                    call: text("c"),
+                    path: text("event"),
+                    session: text("s"),
+                    agent: some("a"),
+                    agent_name: some("explore"),
+                    prompt: some("p"),
+                    model: some("m"),
+                    purpose: some("main"),
+                    at_unix_nanos: Some(7),
+                    reported_cost: some("0.10"),
+                    input: 1,
+                    output: 2,
+                    cache_read: 3,
+                    cache_write: 9,
+                    five_minutes: Some(4),
+                    one_hour: Some(5),
+                    client: text("other"),
+                    provider: some("acme"),
+                },
+                None,
+            ),
+            (
+                Fact::InTurn {
+                    call: text("c"),
+                    session: text("s"),
+                    agent: text("a"),
+                    turn: text("a1"),
+                },
+                None,
+            ),
+            (
+                Fact::AskedIn {
+                    session: text("s"),
+                    tool_call: text("t"),
+                    client: some("other"),
+                    agent: some("a"),
+                    turn: text("a1"),
+                },
+                None,
+            ),
+            (did(some("Bash"), None, None), None),
+            (did(None, some("tree"), None), None),
+            (did(None, None, some("b")), None),
+            (
+                Fact::GivenIn {
+                    session: text("s"),
+                    agent: text("a"),
+                    turn: text("a1"),
+                    in_turn: text("p"),
+                },
+                None,
             ),
         ]
     }

@@ -26,6 +26,11 @@
 //! be empty, and an older one goes on beside it; a file in a form it would misread it refuses, and
 //! says so.
 //!
+//! What an older program would take for something else is in a table of its own. So the calls of a
+//! client that is named are not among those told without one: a program that does not know the client
+//! shows none of them, and says nothing wrong of them. Which of the two tables a call goes into is
+//! decided at one place, by whether it names a client.
+//!
 //! # The events
 //!
 //! `events.db` holds no aggregate. It is an append-only event log of what `listen` received, and it
@@ -37,8 +42,9 @@
 //! # How far the session records were read
 //!
 //! `call.db` holds beside the calls how far `listen` read each session record: by the ids it is named
-//! for, its size and its time, and never by its path. What a record tells and how far it was read are
-//! one write ([`Store::calls_with`]). So where the second is held the first is too, also when a store
+//! for, its size and its time, and never by its path. Of a client that can have several files for one
+//! run it is by the name of the file, without its directory. What a record tells and how far it was
+//! read are one write ([`Store::calls_with`], [`Store::calls_with_file`]). So where the second is held the first is too, also when a store
 //! is put in the place of another, and a file of the calls that is gone has the records read again.
 //!
 //! # The ledger of JSON lines
@@ -76,7 +82,7 @@ pub use call::CallStore;
 pub use chart::ChartStore;
 pub use chart::form::{NotAChart, file_of, of_file};
 pub use failed::{Fault, StoreFailed};
-pub use followed::{Followed, Mark};
+pub use followed::{FileMark, Followed, Mark};
 pub use group::GroupStore;
 pub use label::LabelStore;
 pub use old::{Damaged, PassedOver};
@@ -87,6 +93,7 @@ pub use subagent::SubagentStore;
 
 use db::{File, Kind};
 use failed::Loss;
+pub(crate) use followed::Marking;
 use place::Place;
 
 /// How long one step of a [`Migration`] reads. Writing what was read takes longer than that, and how
@@ -148,6 +155,7 @@ static CALL: Kind = Kind {
         include_str!("../../migrations/call/0002.sql"),
         include_str!("../../migrations/call/0003.sql"),
         include_str!("../../migrations/call/0004.sql"),
+        include_str!("../../migrations/call/0005.sql"),
     ],
     old: old::CALL,
     loss: Loss {
@@ -158,7 +166,11 @@ static CALL: Kind = Kind {
 static SUBAGENT: Kind = Kind {
     of: Aggregate::Subagent,
     file: "subagent.db",
-    steps: &[OLD, include_str!("../../migrations/subagent/0001.sql")],
+    steps: &[
+        OLD,
+        include_str!("../../migrations/subagent/0001.sql"),
+        include_str!("../../migrations/subagent/0002.sql"),
+    ],
     old: old::SUBAGENT,
     loss: Loss {
         holds: "how subagents were started",
@@ -245,6 +257,16 @@ impl Store {
 
     /// The calls, for what a session record tells: `take` keeps it and the mark in one write.
     pub fn calls_with(&self, mark: Mark) -> CallStore {
+        CallStore(self.file(&CALL), Some(Marking::Run(mark)))
+    }
+
+    /// The same, for a record that is known by the name of its file.
+    pub fn calls_with_file(&self, mark: FileMark) -> CallStore {
+        CallStore(self.file(&CALL), Some(Marking::File(mark)))
+    }
+
+    /// The same, with either of the two marks.
+    pub(crate) fn calls_marking(&self, mark: Marking) -> CallStore {
         CallStore(self.file(&CALL), Some(mark))
     }
 

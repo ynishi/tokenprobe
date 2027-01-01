@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokenprobe::adapters::claude_code::record::{Read, SourceError, list};
+use tokenprobe::adapters::claude_code::record::{SourceError, list};
 use tokenprobe::adapters::claude_code::repos::Repos;
-use tokenprobe::adapters::{Agent, UnreadBefore};
+use tokenprobe::adapters::{Agent, Read, UnreadBefore};
 use tokenprobe::records::read_file;
 use tokenprobe_core::domain::call::{Answers, Call, How, Run, Unread};
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
@@ -150,7 +150,7 @@ fn write(file: &Path, lines: &[String]) {
 /// All of one file, read at the first moment, with these inputs looked for.
 fn read_with(file: &Path, before: &[Unread]) -> Result<Read, SourceError> {
     let (repos, before) = (Repos::default(), UnreadBefore::of(before));
-    read_file(Agent::ClaudeCode, file, Moment::at(0), &repos, &before)
+    read_file(file, Moment::at(0), &repos, &before)
 }
 
 fn read(file: &Path) -> Read {

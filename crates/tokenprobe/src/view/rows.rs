@@ -4,20 +4,20 @@
 
 use std::collections::BTreeMap;
 
-use crate::adapters::Agent;
 use crate::adapters::claude_code::time::time_text;
+use crate::adapters::{agent_of, client_name};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokenprobe_core::domain::aim::{Aim, NO_WORK, One, Several};
 use tokenprobe_core::domain::call::{
-    Commit, Difference, How, Named, Path, Paths, Ran, Run, Tokens, Whole, WorkPlace,
+    Asker, Commit, Difference, How, Named, Path, Paths, Ran, Run, Tokens, Whole, WorkPlace,
 };
 use tokenprobe_core::domain::chart::Chart;
 use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::price::{Absent, PriceTable, REPORTED, Sound};
 use tokenprobe_core::domain::route::{Served, Stop, Way};
 use tokenprobe_core::domain::row::{
-    CallRow, Cost, Ground, Marks, Placed, Row, Source, ToolCallRow, Why,
+    AskedBy, CallRow, Cost, Ground, Marks, Placed, Row, Source, ToolCallRow, Why,
 };
 use tokenprobe_core::domain::rules::{self, When};
 use tokenprobe_core::domain::words::{AccountAt, BranchName, LineId, ToolCallId};
@@ -130,6 +130,10 @@ fn conventions() -> BTreeMap<&'static str, String> {
         (
             "skill",
             "of a call, the skill its record says it was made in; null when it names none or two records name others. A record can stop naming the skill while its work goes on. `loaded_by` is the tool call that loaded it, which tells one use of a skill from another; it is null when a person began the skill, when the record does not lead to it, and on the calls of a subagent that was started in the skill: the way to it is `started_by` of `run`".to_string(),
+        ),
+        (
+            "client",
+            "the program that made a call, or asked for a tool call; null on the row of a tool call of which that is not known".to_string(),
         ),
         ("input", "without cache".to_string()),
         (
@@ -264,6 +268,7 @@ fn call<'a>(row: &'a CallRow, handed: &Handed) -> form::CallLine<'a> {
     form::CallLine {
         row: "call",
         call: whole.id.as_str(),
+        client: client_of(whole),
         session: whole.session.as_str(),
         prompt: row.carried.as_ref().map(|id| id.as_str()),
         serves: served(&row.served),
@@ -289,14 +294,21 @@ fn call<'a>(row: &'a CallRow, handed: &Handed) -> form::CallLine<'a> {
                 Paths::RecordsAlone => "records",
             },
             never_recorded: events_alone.then(|| {
-                let agent = Agent::of_calls();
+                let agent = agent_of(whole.client.as_ref());
                 let purpose = whole.purpose.as_ref();
-                purpose.is_some_and(|purpose| agent.never_records(purpose))
+                agent
+                    .zip(purpose)
+                    .is_some_and(|(agent, one)| agent.never_records(one))
             }),
             differences: whole.differences.iter().map(difference).collect(),
             copied_in: whole.copied_in.iter().map(|id| id.as_str()).collect(),
         },
     }
+}
+
+/// The name of the program that made a call.
+fn client_of(whole: &Whole) -> &str {
+    client_name(whole.client.as_ref().map(|client| &client.name))
 }
 
 fn costs(costs: &BTreeMap<LineId, Result<Cost, Absent>>) -> BTreeMap<&str, Owned<form::CostOf>> {
@@ -374,15 +386,41 @@ fn difference(difference: &Difference) -> Owned<form::DifferenceOf<'_>> {
 }
 
 fn tool_call<'a>(row: &'a ToolCallRow, handed: &Handed) -> form::ToolCallLine<'a> {
-    let asked_by = row.asked_by.as_ref();
+    // The call, the client, the session, the prompt served and the run, as far as each is known.
+    let (asked_by, client, session, serves, run) = match &row.asked_by {
+        AskedBy::Call {
+            whole,
+            served: prompt,
+            started_by,
+        } => (
+            Some(whole.id.as_str()),
+            Some(client_of(whole)),
+            Some(whole.session.as_str()),
+            Some(served(prompt)),
+            Some(run(whole, started_by.as_ref())),
+        ),
+        AskedBy::Run {
+            asked,
+            served: prompt,
+            started_by,
+        } => (
+            None,
+            Some(client_name(asked.client.as_ref())),
+            Some(asked.session.as_str()),
+            Some(served(prompt)),
+            Some(run_asking(&asked.by, started_by.as_ref())),
+        ),
+        AskedBy::Unknown => (None, None, None, None, None),
+    };
     form::ToolCallLine {
         row: "tool_call",
         tool_call: row.id.as_str(),
         tool: row.tool.as_ref().map(|name| name.as_str()),
-        asked_by: asked_by.map(|(call, _, _)| call.id.as_str()),
-        session: asked_by.map(|(call, _, _)| call.session.as_str()),
-        serves: asked_by.map(|(_, prompt, _)| served(prompt)),
-        run: asked_by.map(|(call, _, started_by)| run(call, started_by.as_ref())),
+        asked_by,
+        client,
+        session,
+        serves,
+        run,
         made: made(&row.made),
         work: work(&row.work),
         account: placed(&row.marks.placed),
@@ -464,6 +502,18 @@ fn run<'a>(whole: &'a Whole, started_by: Option<&'a ToolCallId>) -> form::RunOf<
         Run::Agent { id, name } => form::RunOf::Agent(form::AgentRun {
             agent: id.as_str(),
             name: name.as_ref().map(|name| name.as_str()),
+            started_by: started_by.map(|id| id.as_str()),
+        }),
+    }
+}
+
+/// The run that asked for a tool call, by no call that is known: the name of a subagent is on its calls.
+fn run_asking<'a>(by: &'a Asker, started_by: Option<&'a ToolCallId>) -> form::RunOf<'a> {
+    match by {
+        Asker::Main(_) => form::RunOf::Main(MAIN),
+        Asker::Agent { id, .. } => form::RunOf::Agent(form::AgentRun {
+            agent: id.as_str(),
+            name: None,
             started_by: started_by.map(|id| id.as_str()),
         }),
     }

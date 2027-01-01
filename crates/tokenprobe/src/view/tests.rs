@@ -23,7 +23,7 @@ use tokenprobe_core::domain::price::{Absent, Price, PriceTable, Priced, Rates, S
 use tokenprobe_core::domain::provided;
 use tokenprobe_core::domain::route::{Served, Stop, Way};
 use tokenprobe_core::domain::row::{
-    CallRow, Cost, Ground, Marks, Placed, Row, Source, ToolCallRow, Why,
+    AskedBy, CallRow, Cost, Ground, Marks, Placed, Row, Source, ToolCallRow, Why,
 };
 use tokenprobe_core::domain::rules::{self, When};
 use tokenprobe_core::domain::tag::Tag;
@@ -269,6 +269,7 @@ fn whole(run: Run, paths: Paths) -> Whole {
             Difference::Prompt(vec![(Path::Event, word!(PromptId, Prompt, 4))]),
         ],
         copied_in: BTreeSet::from([word!(SessionId, Session, 4)]),
+        client: None,
     }
 }
 
@@ -332,7 +333,11 @@ fn tool_call(asked_by: Whole, served: Served, placed: Placed, work: Aim) -> Tool
     ToolCallRow {
         id: word!(ToolCallId, ToolCall, 7),
         tool: Some(word!(ToolName, Tool, 1)),
-        asked_by: Some((asked_by, served, Some(word!(ToolCallId, ToolCall, 8)))),
+        asked_by: AskedBy::Call {
+            whole: asked_by,
+            served,
+            started_by: Some(word!(ToolCallId, ToolCall, 8)),
+        },
         made: vec![commit],
         marks: marks_of(placed, &work),
         work,
@@ -400,6 +405,7 @@ fn marks(field: Field) -> Vec<String> {
     let mut marks = match field {
         Field::Serves => texts(&["tokenprobe.prompt."]),
         Field::Received => texts(&["tokenprobe.received_by"]),
+        Field::Client => texts(&["tokenprobe.client"]),
         // The call that asked has the word of `call`: that it is gone from the rows of tool calls is seen
         // by a test of its own.
         Field::AskedBy => Vec::new(),
@@ -679,4 +685,17 @@ fn nothing_tells_two_calls_apart_that_were_received_another_way() {
     };
     alike(of_rows, "received");
     alike(of_spans, "received");
+}
+
+/// Of a tool call of which it is not known who asked for it, the field is there and says nothing.
+#[test]
+fn the_client_of_a_tool_call_nothing_is_known_of_is_null() {
+    let found = all().into_iter().find_map(|row| match row {
+        Row::ToolCall(row) => Some(row),
+        Row::Call(_) => None,
+    });
+    let mut row = found.expect("a tool call");
+    row.asked_by = AskedBy::Unknown;
+    let line = rows::row(&Row::ToolCall(row), &Handed::all());
+    assert_eq!(line.get("client"), Some(&serde_json::Value::Null));
 }

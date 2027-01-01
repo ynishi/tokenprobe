@@ -6,24 +6,25 @@
 //! tags      all of them: of each of these, of its account, and of the work it served
 //! ```
 //!
-//! A tool call has its own label nearer than all of these, which are those of its call. The commits
+//! A tool call has its own label nearer than all of these, which are those of its call. One that a run
+//! asked for, by no call that is known, has its own alone, and says the run and the prompt. The commits
 //! it made are facts and not labels: they give no account and no tag. None says that no record names
 //! one, not that none was made.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::aim::{Aim, Aims, One};
-use super::call::{Commit, Paths, Ran, Run, Site, Whole};
+use super::call::{AskedIn, Commit, Paths, Ran, Run, Site, Whole};
 use super::evidence::Strength;
 use super::group::Group;
 use super::label::{Label, Subject};
 use super::price::{Absent, Amount, PriceTable, Sound, Spent, REPORTED};
 use super::provided;
 use super::reading::Reading;
-use super::route::{carried, lineage, served, started_by, Served};
+use super::route::{asker_started_by, carried, lineage, served, served_in, started_by, Served};
 use super::rules::{Field, Observed, OfRun, When};
 use super::ruling::{Gives, Ruling, Verdict};
-use super::scope::{Scope, Settled};
+use super::scope::{Scope, Settled, WhoAsked};
 use super::standing::Standing;
 use super::tag::Tag;
 use super::words::{
@@ -94,12 +95,22 @@ pub struct CallRow {
     pub marks: Marks,
 }
 
+/// What a row says of who asked for its tool call. `started_by` is the tool call that started the
+/// subagent, where one asked.
+#[derive(Clone, Debug)]
+pub enum AskedBy {
+    Call { whole: Whole, served: Served, started_by: Option<ToolCallId> },
+    /// A run, and it is not said by which of its calls.
+    Run { asked: AskedIn, served: Served, started_by: Option<ToolCallId> },
+    Unknown,
+}
+
 /// The row of a tool call: its tokens are on the row of its call.
 #[derive(Clone, Debug)]
 pub struct ToolCallRow {
     pub id: ToolCallId,
     pub tool: Option<ToolName>,
-    pub asked_by: Option<(Whole, Served, Option<ToolCallId>)>,
+    pub asked_by: AskedBy,
     pub made: Vec<Commit>,
     pub work: Aim,
     pub marks: Marks,
@@ -191,17 +202,28 @@ impl Making<'_> {
     }
 
     fn tool_call_row(&self, id: ToolCallId) -> Row {
+        let who = self.scope.who_asked(&id);
         // That no call, or more than one, is told to have asked for it is `Why::NoCall`.
-        let call = if let Ok(call) = self.scope.asked_by(&id) { self.scope.call(call) } else { None };
+        let call = match who {
+            WhoAsked::Call(call) => self.scope.call(call),
+            WhoAsked::Run(_) | WhoAsked::Unknown(_) => None,
+        };
         let asked_by = call.map(|settled| (settled, self.served(settled)));
         let of = asked_by.as_ref().map(|(settled, served)| (*settled, served));
         let work = self.aims.of_tool_call(&id, of);
         let marks = self.marks(vec![Subject::ToolCall(id.clone())], of, &work);
         let (tool, made) = (self.scope.tool_of(&id).cloned(), self.scope.made_by(&id));
-        let asked_by = asked_by.map(|(settled, served)| {
-            let started_by = started_by(self.scope, &settled.whole).cloned();
-            (settled.whole.clone(), served, started_by)
-        });
+        let asked_by = match (asked_by, who) {
+            (Some((settled, served)), _) => {
+                let started_by = started_by(self.scope, &settled.whole).cloned();
+                AskedBy::Call { whole: settled.whole.clone(), served, started_by }
+            }
+            (None, WhoAsked::Run(asked)) => {
+                let started_by = asker_started_by(self.scope, asked).cloned();
+                AskedBy::Run { asked: asked.clone(), served: served_in(self.scope, asked), started_by }
+            }
+            (None, WhoAsked::Call(_) | WhoAsked::Unknown(_)) => AskedBy::Unknown,
+        };
         Row::ToolCall(Box::new(ToolCallRow { id, tool, asked_by, made, work, marks }))
     }
 
@@ -377,7 +399,9 @@ impl CallRow {
 }
 
 #[cfg(test)]
-use super::call::{Answers, Call, How, Path, Source as From, Statement, Tokens, Unasked};
+use super::call::{
+    Answers, Asker, Call, How, Named, Path, Source as From, Statement, Tokens, ToolUse, Unasked, WorkPlace,
+};
 #[cfg(test)]
 use super::chart::{Carried, Change, Chart, Owner, Signed};
 #[cfg(test)]
@@ -393,7 +417,7 @@ use super::seen::Sightings;
 #[cfg(test)]
 use super::standing::{Given, Waiting};
 #[cfg(test)]
-use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId};
+use super::words::{AgentId, ChartName, CommitHash, Model, Purpose, SessionId, VersionId, WorktreeName};
 
 /// The set of what was asked for at a moment that is the id of the label, and what the hook says the
 /// tool call was made in.
@@ -459,6 +483,7 @@ fn prop_the_families_make_the_rows_of_the_whole(told: Vec<(u8, u8, u8)>) -> bool
                 model: Some(Model::known("m")),
                 at: None,
                 tokens: Tokens { input: 1, output: 1, cache_read: 0, cache_write: 0, cache_write_split: None },
+                client: None,
             });
         }
         told
@@ -926,7 +951,7 @@ mod tests {
         });
         let row = tool_row(&records, &[], "t");
         assert_eq!(row.made, [Commit { hash: CommitHash::known("a1b2"), how: None }]);
-        assert!(row.asked_by.is_none() && row.marks.tags.is_empty());
+        assert!(matches!(row.asked_by, AskedBy::Unknown) && row.marks.tags.is_empty());
         assert_eq!(all(&records, &[], &desk(vec![], vec![])).len(), 1);
     }
 
@@ -937,14 +962,62 @@ mod tests {
         let sets = [tagged(1, Subject::ToolCall(tool("t")), "mine")];
         let row = tool_row(&records, &sets, "t");
         assert_eq!(row.made, [Commit { hash: CommitHash::known("a1b2"), how: Some(How::New) }]);
-        assert!(row.asked_by.is_none());
+        assert!(matches!(row.asked_by, AskedBy::Unknown));
         assert_eq!((row.marks.placed.clone(), tags(&row.marks)), (Placed::Unlabelled(Why::NoCall), vec!["mine"]));
         assert_eq!(waiting(&records, &sets), 0);
         // Its call is told later: the commit is of that call's tool call, and there is one row of it.
         let records = records.call("c", None, Some("p")).asked("c", "t");
         let row = tool_row(&records, &sets, "t");
-        assert_eq!((row.made.len(), row.asked_by.unwrap().0.id), (1, CallId::known("c")));
+        let AskedBy::Call { whole, .. } = row.asked_by else { panic!("no call") };
+        assert_eq!((row.made.len(), whole.id), (1, CallId::known("c")));
         assert_eq!(all(&records, &sets, &desk(vec![], vec![])).len(), 2);
+    }
+
+    /// ADR-156: where the call is not known the row has its own labels alone. It says the run and the
+    /// prompt all the same, and only the work it did itself.
+    #[test]
+    fn a_tool_call_a_run_asked_for_says_the_run_and_has_its_own_labels_alone() {
+        let worked = |told: &mut ToolUse| told.worked_on(WorkPlace::Worktree(Named { name: WorktreeName::known("w"), repo: None }));
+        let records = Records::new()
+            .call("main", None, Some("p"))
+            .asked_within("t1", None, "p", worked)
+            .asked_within("start", None, "p", |_| {})
+            .started("a", "start")
+            .given("a", "a1", "p")
+            .call_of_go("sub", "a", "a1", Some("late"))
+            .asked_within("t2", Some("a"), "a1", |_| {});
+        let sets = [
+            tagged(1, Subject::Prompt(prompt("p")), "of_prompt"),
+            tagged(2, Subject::Agent(agent("a")), "of_agent"),
+            tagged(3, Subject::ToolCall(tool("t2")), "own"),
+        ];
+        let row = tool_row(&records, &sets, "t2");
+        let AskedBy::Run { asked, served, started_by } = &row.asked_by else { panic!("{:?}", row.asked_by) };
+        assert_eq!((served.prompt(), started_by), (Some(&prompt("p")), &Some(tool("start"))));
+        assert!(matches!(&asked.by, Asker::Agent { id, .. } if *id == agent("a")));
+        // Neither the labels of the prompt and of the subagent, nor the work of the prompt.
+        assert_eq!((tags(&row.marks), &row.work), (vec!["own"], &Aim::Untold));
+        assert_eq!(row.marks.placed, Placed::Unlabelled(Why::NoCall));
+        assert_eq!(tags(&tool_row(&records, &sets, "t1").marks), ["worktree:w"]);
+        // The calls take them.
+        assert_eq!(tags(&self::row(&records, &sets, "sub").marks), ["of_agent", "of_prompt", "worktree:w"]);
+    }
+
+    /// REQ-57: a label given with a tool call a run asked for waits for a call of that run, and is then
+    /// on what the run was working on.
+    #[test]
+    fn a_label_given_with_a_tool_call_of_a_run_is_on_that_run() {
+        let sets = [tagged(1, Subject::MadeWith(tool("t")), "x")];
+        let alone = Records::new().asked_within("t", None, "p", |_| {});
+        assert_eq!(waiting(&alone, &sets), 1);
+        let records = alone.call("c", None, Some("p")).call("other", None, Some("q"));
+        assert_eq!(waiting(&records, &sets), 0);
+        assert_eq!(tags(&row(&records, &sets, "c").marks), ["x"]);
+        assert!(tags(&row(&records, &sets, "other").marks).is_empty());
+        // The hook says another place: it waits.
+        let elsewhere = Some(PlacedIn::InPrompt(prompt("q")));
+        let sets = [set_of(1, Subject::MadeWith(tool("t")), Asked::Tag(tag("x")), elsewhere)];
+        assert_eq!(waiting(&records, &sets), 1);
     }
 
     /// REQ-70, REQ-63: a label of a user stands beside, the account is not touched, and a group

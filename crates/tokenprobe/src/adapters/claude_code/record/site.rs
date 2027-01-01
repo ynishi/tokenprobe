@@ -532,10 +532,7 @@ fn branch_of(git_branch: &Member<String>) -> Option<&str> {
 }
 
 /// The repository a directory is in: that of the worktree, when it is in one.
-pub(in crate::adapters::claude_code) fn repo_of<'a>(
-    cwd: &str,
-    repos: &'a Repos,
-) -> Option<&'a RepoName> {
+pub(crate) fn repo_of<'a>(cwd: &str, repos: &'a Repos) -> Option<&'a RepoName> {
     let dir = match worktree_in(cwd) {
         Some((_, end)) => cwd.get(..end)?,
         None => cwd,
@@ -549,7 +546,7 @@ fn worktree_of(cwd: &Member<String>) -> Option<&str> {
 }
 
 /// The name of the innermost worktree a directory is in, and where the name ends.
-pub(in crate::adapters::claude_code) fn worktree_in(cwd: &str) -> Option<(&str, usize)> {
+pub(crate) fn worktree_in(cwd: &str) -> Option<(&str, usize)> {
     let mut last = None;
     let mut before = "";
     let mut from = 0;

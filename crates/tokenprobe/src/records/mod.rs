@@ -8,7 +8,8 @@
 //!                                             the lines added since ───┤
 //!                                  the first line again, when it is ───┘
 //!                                  another file than the one read on
-//! a file ─> read_file() ─> all it tells
+//! a file ─> read_file() ─> its first line says whose it is ─> all it tells
+//!                                 └─ named as a record, and it does not say ─> counted, not read
 //! ```
 //!
 //! Where the records of an agent are, how they are named, what its lines say and what a record rests
@@ -26,7 +27,7 @@
 mod follow;
 mod lines;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
@@ -35,9 +36,11 @@ use tokenprobe_core::domain::words::{AgentId, Moment, SessionId};
 
 pub use self::follow::{Following, ReadOn, Why, is_to_read};
 use self::lines::{Piece, next_piece};
-use crate::adapters::{self, Agent, Read, Repos, SettingsError, SourceError, UnreadBefore};
+use crate::adapters::{
+    self, Agent, Follow, Kept, Read, RecordName, Repos, RestsOn, SourceError, UnreadBefore,
+};
 
-/// Whose record it is. Ids alone.
+/// Whose record it is. Ids and the name of its file alone.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Of {
     /// The agent that writes it.
@@ -46,6 +49,8 @@ pub struct Of {
     pub session: SessionId,
     /// The run of a subagent; none for the session itself.
     pub run: Option<AgentId>,
+    /// Whether it is known by its run or by the name of its file.
+    pub by: Follow,
 }
 
 /// How a record, and what it rests on beside its lines, stood when it was looked at. It is only ever
@@ -56,8 +61,9 @@ pub struct Stamp {
     pub size: u64,
     /// When it was written last.
     pub modified: Moment,
-    /// What it rests on beside its lines, as a number: its adapter says what it stands for.
-    pub beside: i64,
+    /// What it rests on beside its lines, as a number: its adapter says what it stands for. None of
+    /// one that rests on its lines alone.
+    pub beside: Option<i64>,
 }
 
 /// A record that is there. It holds a path, so it is not written anywhere.
@@ -66,9 +72,9 @@ pub struct Found {
     pub of: Of,
     /// How it stood.
     pub stamp: Stamp,
+    /// How it is followed, as its adapter says.
+    pub follow: Follow<RestsOn>,
     path: PathBuf,
-    /// The lines are read from the first when what is beside them changed.
-    is_read_by_beside: bool,
 }
 
 /// What was found, and why the rest could not be looked at. The reasons hold no path.
@@ -81,29 +87,39 @@ pub struct Looked {
     /// How many records of subagents a session has that are named for an id that cannot be used. They
     /// are not read. A session that has none is not in it.
     pub unusable: BTreeMap<SessionId, u64>,
+    /// The files named as records whose first line does not say whose they are. They are not read.
+    pub without_owner: BTreeSet<RecordName>,
 }
 
 impl Looked {
     /// What an adapter found of the records of `agent`.
     fn of_an_adapter(agent: Agent, looked: adapters::Looked) -> Looked {
-        let found = looked.found.into_iter().map(|record| Found {
-            of: Of {
-                agent,
-                session: record.session,
-                run: record.agent,
-            },
-            stamp: Stamp {
-                size: record.size,
-                modified: record.modified,
-                beside: record.beside.number(),
-            },
-            path: record.path,
-            is_read_by_beside: record.beside.is_what_lines_are_read_by(),
+        let found = looked.found.into_iter().map(|record| {
+            let (by, beside) = match &record.follow {
+                Follow::Run(rests) => (Follow::Run(()), Some(rests.number)),
+                Follow::File(name) => (Follow::File(name.clone()), None),
+            };
+            Found {
+                of: Of {
+                    agent,
+                    session: record.session,
+                    run: record.agent,
+                    by,
+                },
+                stamp: Stamp {
+                    size: record.size,
+                    modified: record.modified,
+                    beside,
+                },
+                follow: record.follow,
+                path: record.path,
+            }
         });
         Looked {
             found: found.collect(),
             refused: looked.refused,
             unusable: looked.unusable,
+            without_owner: looked.without_owner,
         }
     }
 
@@ -114,59 +130,74 @@ impl Looked {
         for (session, count) in other.unusable {
             *self.unusable.entry(session).or_default() += count;
         }
+        self.without_owner.extend(other.without_owner);
     }
 }
 
 /// The session records below the directory of each agent.
 #[derive(Clone, Debug)]
 pub struct Records {
-    directories: Vec<(Agent, PathBuf)>,
+    kept: Vec<Kept>,
+    /// Why the directory of an agent cannot be told.
+    refused: Vec<String>,
 }
 
-/// Where the agents keep the session records of this machine, or why that cannot be told.
-pub fn here() -> Result<Records, SettingsError> {
-    let each = Agent::ALL.into_iter();
-    let directories = each.map(|agent| Ok((agent, agent.records_directory()?)));
-    Ok(Records {
-        directories: directories.collect::<Result<_, SettingsError>>()?,
-    })
+/// Where the agents keep the session records of this machine, or why that cannot be told of any.
+pub fn here() -> Result<Records, String> {
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for agent in Agent::ALL {
+        match agent.records_directory() {
+            Ok(directory) => kept.push(agent.kept_below(directory)),
+            Err(why) => refused.push(why),
+        }
+    }
+    match refused.first() {
+        Some(why) if kept.is_empty() => Err(why.clone()),
+        _ => Ok(Records { kept, refused }),
+    }
 }
 
 impl Records {
-    /// Those of one agent below this directory, which the agent keeps its settings in. It need not be
+    /// Those of one agent below this directory, which the agent keeps its records in. It need not be
     /// there.
     pub fn below(agent: Agent, directory: PathBuf) -> Records {
         Records {
-            directories: vec![(agent, directory)],
+            kept: vec![agent.kept_below(directory)],
+            refused: Vec::new(),
         }
     }
 
+    /// Whether an agent that is heard by its records alone has its directory here.
+    pub fn has_one_heard_by_records_alone(&self) -> bool {
+        self.kept.iter().any(Kept::is_heard_by_records_alone)
+    }
+
     /// The records of a session of an agent and of its subagents.
-    pub fn of(&self, agent: Agent, session: &SessionId) -> Looked {
+    pub fn of(&mut self, agent: Agent, session: &SessionId) -> Looked {
         let mut looked = Looked::default();
-        for (of, directory) in &self.directories {
-            if *of == agent {
-                let found = agent.records_of(directory, session);
-                looked.add(Looked::of_an_adapter(agent, found));
-            }
+        for kept in self.kept.iter_mut().filter(|kept| kept.agent() == agent) {
+            looked.add(Looked::of_an_adapter(agent, kept.of(session)));
         }
         looked
     }
 
     /// The records of every session.
-    pub fn all(&self) -> Looked {
-        let mut looked = Looked::default();
-        for (agent, directory) in &self.directories {
-            looked.add(Looked::of_an_adapter(*agent, agent.all_records(directory)));
+    pub fn all(&mut self) -> Looked {
+        let mut looked = Looked {
+            refused: self.refused.clone(),
+            ..Looked::default()
+        };
+        for kept in &mut self.kept {
+            looked.add(Looked::of_an_adapter(kept.agent(), kept.all()));
         }
         looked
     }
 }
 
-/// Reads all of the record of `agent` at `path`, at `at`. A line that could not be read before and is
-/// read now is told as that, by `before`.
+/// Reads all of the record at `path`, of whichever agent its first line says, at `at`. A line that
+/// could not be read before and is read now is told as that, by `before`.
 pub fn read_file(
-    agent: Agent,
     path: &Path,
     at: Moment,
     repos: &Repos,
@@ -183,15 +214,24 @@ pub fn read_file(
         }
         Err(error) => return Err(failed(error)),
     };
-    let mut reading = agent.reading(path);
+    let mut reading = None;
     let mut held = Vec::new();
     let unfinished = loop {
         match next_piece(&mut from, &mut held).map_err(failed)? {
-            Piece::Line(line) => reading.line(line, at, repos, before),
+            Piece::Line(line) => {
+                if reading.is_none() && Agent::is_without_owner(path, line) {
+                    return Ok(Read::without_owner());
+                }
+                reading
+                    .get_or_insert_with(|| Agent::of_first_line(line).reading(path))
+                    .line(line, at, repos, before);
+            }
             Piece::Unfinished => break true,
             Piece::End => break false,
         }
     };
+    // One of no whole line says nothing of whose it is: what lies beside one of Claude Code is told.
+    let reading = reading.unwrap_or_else(|| Agent::ClaudeCode.reading(path));
     Ok(Read {
         unfinished,
         ..reading.told()

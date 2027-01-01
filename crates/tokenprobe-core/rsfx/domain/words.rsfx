@@ -69,7 +69,8 @@ word! {
     BranchName, checked; WorktreeName, checked; RepoName, checked; SkillName, checked;
     Digest, checked; Reason, checked; ToolName, checked; Model, checked; AgentName, checked;
     Purpose, checked; ReportedCost, checked; Basis, checked; Writer, checked;
-    Description, checked; CommitHash, hashed;
+    Description, checked; CommitHash, hashed; ClientName, checked; ProviderName, checked;
+    TurnId, checked;
     LineId, named; AccountName, named; ChartName, named; RuleName, named; GroupName, named;
 }
 

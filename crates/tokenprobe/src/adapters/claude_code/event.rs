@@ -729,6 +729,7 @@ fn said_of(scanned: &Scanned, time: Option<&RawValue>) -> Result<Option<Said>, S
         model: Some(model),
         at: time_of(time)?,
         tokens,
+        client: None,
     };
     Ok(Some(Said {
         call,

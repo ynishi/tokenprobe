@@ -8,6 +8,9 @@ use tokenprobe_core::domain::words::Purpose;
 /// The provider of its calls, as the GenAI conventions name it.
 pub const PROVIDER: &str = "anthropic";
 
+/// The name its rows are written with. Its calls are kept with no client.
+pub const CLIENT: &str = "claude_code";
+
 /// The member of `_meta` Claude Code puts the id of the tool call in.
 pub const TOOL_CALL: &str = "claudecode/toolUseId";
 

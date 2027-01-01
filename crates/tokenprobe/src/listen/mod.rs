@@ -19,9 +19,9 @@
 //! SIGINT | SIGTERM ─> no more requests; what was handed to the keeper is finished
 //! ```
 //!
-//! Which agent's a request is, its path says: there is a path of a hook of a place for each
-//! ([`Agent::place_path`]), and that of the log export is one, whose deliveries are those of
-//! [`Agent::of_logs`].
+//! Which agent's a request is, its path says: there is a path for the hooks of a place of each that has
+//! them ([`Agent::place_path`]), and that of the log export is one, whose deliveries are those of
+//! [`crate::adapters::OF_LOGS`].
 //!
 //! After an update it goes over to the new program by itself (ADR-169, ADR-183):
 //!
@@ -40,7 +40,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | `follower` | the thread that reads on, through `crate::records`, in the session records of the sessions something came of |
+//! | `follower` | the thread that reads on, through `crate::records`, in the session records of the sessions something came of, and at the start in each record of each agent that changed |
 //! | `handed` | the socket that is handed from one program to the next |
 //! | `head` | the wait for the headers of a request |
 //! | `keeper` | the one thread that keeps what is received, in the event log, and counts it |
@@ -119,8 +119,8 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::adapters::Agent;
 use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::{self, Agent};
 use crate::records;
 use crate::store::Store;
 use axum::Router;
@@ -286,7 +286,11 @@ impl Shared {
     /// answered as received: one of no place is, and one that cannot be read, which would be no
     /// better when sent again. It waits for git and reads the settings.
     fn look(&self, from: Agent, body: &[u8]) -> bool {
-        let noticed = match from.notice(body) {
+        // An agent with no such hook has no path, so none comes here for it.
+        let Some(read) = from.notice(body) else {
+            return true;
+        };
+        let noticed = match read {
             Ok(Some(noticed)) => noticed,
             Ok(None) => return true,
             Err(_) => {
@@ -305,6 +309,7 @@ impl Shared {
         let sighting = Box::new(noticed.sighting(branch, &repos, &mut unused));
         let (kept, is_kept) = mpsc::channel();
         let place = Message::Place {
+            from,
             sighting,
             unused,
             no_repos,
@@ -397,7 +402,7 @@ fn received(
         .enable_all()
         .build()?;
     let place = store.path().to_path_buf();
-    let records = records::here().map_err(|why| why.to_string());
+    let records = records::here();
     let (to, from) = mpsc::channel();
     let keeper = thread::spawn(move || keeper::run(store, records, &from));
     let shared = Arc::new(Shared {
@@ -534,7 +539,8 @@ fn of_records(followed: &follower::Tally, out: &mut impl Write) -> io::Result<()
     let all = lines
         .into_iter()
         .chain(read.no_calls())
-        .chain(read.left_out());
+        .chain(read.left_out())
+        .chain(read.of_codex_alone());
     for (what, count) in all {
         writeln!(out, "  {what}: {count}")?;
     }
@@ -636,10 +642,13 @@ async fn receive(
         .route("/v1/logs", post(logs))
         .route("/v1/metrics", post(metrics));
     for from in Agent::ALL {
+        let Some(path) = from.place_path() else {
+            continue;
+        };
         let of_places = move |state: State<Arc<Shared>>, guarded: Guarded, request: Request| {
             hooked(from, state, guarded, request)
         };
-        router = router.route(from.place_path(), post(of_places));
+        router = router.route(path, post(of_places));
     }
     let router = router
         .route(who::PATH, get(who))
@@ -748,7 +757,7 @@ async fn logs(State(shared): State<Arc<Shared>>, _: Guarded, request: Request) -
         Ok(body) => body,
         Err(why) => return shared.refuse(why).into_response(),
     };
-    let (from, since) = (Agent::of_logs(), Instant::now());
+    let (from, since) = (adapters::OF_LOGS, Instant::now());
     match tokio::task::spawn_blocking(move || shared.keep(from, body, since)).await {
         Ok(true) => taken(),
         Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),

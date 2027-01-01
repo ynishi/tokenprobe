@@ -396,7 +396,7 @@ fn a_record_named_for_an_id_that_cannot_be_used_is_counted_and_not_found() {
     // These are no records of subagents.
     fs::write(run.join("journal.jsonl"), &text).expect("written");
     fs::write(run.join("agent-.meta.json"), "{}").expect("written");
-    let records = home.records();
+    let mut records = home.records();
     for looked in [
         records.of(Agent::ClaudeCode, &session(SESSION)),
         records.all(),
@@ -418,7 +418,7 @@ fn a_meta_file_is_waited_for_and_read_again_when_it_is_written_anew() {
     .expect("written");
     let mut following = Following::begun();
     let without = home.found(Some("a1"));
-    assert_eq!(without.stamp.beside, Beside::Meta(None).number());
+    assert_eq!(without.stamp.beside, Some(Beside::Meta(None).number()));
     assert!(matches!(
         read_on(&mut following, &without),
         ReadOn::NotReady
@@ -557,7 +557,7 @@ fn only_a_session_named_by_a_uuid_is_looked_for_and_no_symlink_is_followed() {
     fs::write(home.file(None), &text).expect("written");
     fs::write(home.project().join("my work.jsonl"), &text).expect("written");
     fs::write(home.0.join("outside.jsonl"), &text).expect("written");
-    let records = home.records();
+    let mut records = home.records();
     for id in [
         "my work",
         "../../outside",

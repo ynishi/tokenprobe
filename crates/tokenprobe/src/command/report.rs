@@ -4,14 +4,14 @@
 //! read are counted by why, and each is named under its reason: the path it came by, its size, when
 //! it was received and the digest of its bytes. One that an import read since is not among them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
 
 use crate::adapters::claude_code::time::time_text;
 use tokenprobe_core::app;
 use tokenprobe_core::domain::call::{Paths, Unread};
-use tokenprobe_core::domain::row::{Desk, Placed, Row, Unwritten};
+use tokenprobe_core::domain::row::{AskedBy, Desk, Placed, Row, Unwritten};
 use tokenprobe_core::ports::{End, OutputFailed, RowOutput, Unended};
 
 use super::Whole;
@@ -20,7 +20,6 @@ use crate::view::rows::unlabelled;
 
 pub fn run(ledger: &Path) -> Outcome<()> {
     let whole = Whole::of(ledger)?;
-    let sessions = app::rows::sessions(&whole.calls)?.len();
     let inputs = app::rows::unread(&whole.calls)?;
     let mut unread: BTreeMap<&str, Vec<&Unread>> = BTreeMap::new();
     for input in &inputs {
@@ -30,7 +29,7 @@ pub fn run(ledger: &Path) -> Outcome<()> {
     let end = whole.write(&mut counts)?;
 
     let mut out = io::stdout().lock();
-    writeln!(out, "sessions: {sessions}")?;
+    writeln!(out, "sessions: {}", counts.sessions.len())?;
     writeln!(out, "calls: {}", end.calls)?;
     writeln!(
         out,
@@ -92,6 +91,8 @@ pub fn run(ledger: &Path) -> Outcome<()> {
 /// The rows, counted and let go.
 #[derive(Default)]
 struct Counts {
+    /// Those of the rows: that of each, and those a call was copied into.
+    sessions: BTreeSet<String>,
     from_both: u64,
     from_events: u64,
     from_records: u64,
@@ -108,8 +109,19 @@ impl RowOutput for Counts {
     fn row(&mut self, row: Unwritten) -> Result<(), OutputFailed> {
         let row = match row.write() {
             Row::Call(row) => row,
-            Row::ToolCall(_) => return Ok(()),
+            Row::ToolCall(row) => {
+                let session = match &row.asked_by {
+                    AskedBy::Call { whole, .. } => Some(&whole.session),
+                    AskedBy::Run { asked, .. } => Some(&asked.session),
+                    AskedBy::Unknown => None,
+                };
+                self.sessions.extend(session.map(ToString::to_string));
+                return Ok(());
+            }
         };
+        self.sessions.insert(row.whole.session.to_string());
+        let copied = row.whole.copied_in.iter().map(ToString::to_string);
+        self.sessions.extend(copied);
         match row.whole.paths {
             Paths::Both => self.from_both += 1,
             Paths::EventsAlone => self.from_events += 1,

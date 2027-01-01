@@ -96,6 +96,7 @@ pub fn says(in_session: &str) -> Statement {
             cache_write: 4,
             cache_write_split: None,
         },
+        client: None,
     }
 }
 

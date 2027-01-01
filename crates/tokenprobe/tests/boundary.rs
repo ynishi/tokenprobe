@@ -8,29 +8,42 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Words Claude Code writes or reads, as they stand in the code of its adapter. The list is kept
-/// by hand and not made from the constants of the adapter, so that it is a check of its own: a
-/// word taken out of the adapter would else be looked for no more, and here the test fails.
-const WORDS: [&str; 17] = [
-    "git_operation",
-    "tool_use_result",
-    "git_branch",
-    "attribution_skill",
-    "claudecode/toolUseId",
-    "toolUseId",
-    "tool_use_id",
-    "query_source",
-    "hook_event_name",
-    "CLAUDE_CODE_ENABLE_TELEMETRY",
+/// The directories of the adapters, in `src/adapters`.
+const CLAUDE: &[&str] = &["claude_code"];
+const CODEX: &[&str] = &["codex"];
+
+/// Words an agent writes or reads, as they stand in the code of its adapter, each with the adapters
+/// it is of. The list is kept by hand and not made from the constants of the adapters, so that it is a
+/// check of its own: a word taken out of an adapter would else be looked for no more, and here the
+/// test fails.
+const WORDS: [(&str, &[&str]); 25] = [
+    ("git_operation", CLAUDE),
+    ("tool_use_result", CLAUDE),
+    ("git_branch", CLAUDE),
+    ("attribution_skill", CLAUDE),
+    ("claudecode/toolUseId", CLAUDE),
+    ("toolUseId", CLAUDE),
+    ("tool_use_id", CLAUDE),
+    ("query_source", CLAUDE),
+    ("hook_event_name", CLAUDE),
+    ("CLAUDE_CODE_ENABLE_TELEMETRY", CLAUDE),
     // Quoted, to tell the value from the word in a text or the name of a field.
-    "\"custom\"",
-    "\"anthropic\"",
-    "\"agent.name\"",
-    "\"/v1/hooks/claude-code\"",
+    ("\"custom\"", CLAUDE),
+    ("\"anthropic\"", CLAUDE),
+    ("\"agent.name\"", CLAUDE),
+    ("\"/v1/hooks/claude-code\"", CLAUDE),
     // The purposes of the calls it writes no record of.
-    "generate_session_title",
-    "agent_summary",
-    "\"compact\"",
+    ("generate_session_title", CLAUDE),
+    ("agent_summary", CLAUDE),
+    ("\"compact\"", CLAUDE),
+    ("token_usage_record", CODEX),
+    ("session_meta", CODEX),
+    ("turn_attribution", CODEX),
+    ("parent_turn_id", CODEX),
+    ("cached_input_tokens", CODEX),
+    ("SubAgentActivity", CODEX),
+    ("x-codex-turn-metadata", CODEX),
+    ("\"codex\"", CODEX),
 ];
 
 /// The first four as the records have them. The code of the adapter names its fields otherwise, so
@@ -63,16 +76,23 @@ const ELSEWHERE: [(&str, &[&str]); 3] = [
     ),
 ];
 
-/// The modules of the adapter of Claude Code that what is outside of the adapters names, each with
-/// the files and directories of `src` that do. A module that is not listed is asked through `Agent`.
-const NAMED: [(&str, &[&str]); 4] = [
-    ("time", &["view/", "command/"]),
+/// The modules of each adapter that what is outside of the adapters names, each with the files and
+/// directories of `src` that do. A module that is not listed is asked through `Agent`.
+type Named = [(&'static str, &'static [&'static str])];
+const NAMED: [(&str, &Named); 2] = [
     (
-        "repos",
-        &["settings.rs", "system.rs", "listen/", "command/import.rs"],
+        "claude_code",
+        &[
+            ("time", &["view/", "command/"]),
+            (
+                "repos",
+                &["settings.rs", "system.rs", "listen/", "command/import.rs"],
+            ),
+            ("settings", &["setup/", "hook/", "mcp.rs"]),
+            ("hook", &["hook/"]),
+        ],
     ),
-    ("settings", &["setup/", "hook/", "mcp.rs"]),
-    ("hook", &["hook/"]),
+    ("codex", &[]),
 ];
 
 /// Which crates of this repository each may depend on.
@@ -82,7 +102,7 @@ const MAY: [(&str, &[&str]); 2] = [
 ];
 
 /// The parts of the program that know no other part of it, by their directories.
-const ALONE: [&str; 2] = ["store", "adapters/claude_code"];
+const ALONE: [&str; 3] = ["store", "adapters/claude_code", "adapters/codex"];
 
 fn sources(below: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(below).unwrap() {
@@ -105,7 +125,7 @@ fn codes(file: &Path, word: &str) -> bool {
 }
 
 #[test]
-fn the_words_of_the_provider_are_in_its_adapter_alone() {
+fn the_words_of_a_provider_are_in_its_adapter_alone() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for below in [
@@ -116,31 +136,43 @@ fn the_words_of_the_provider_are_in_its_adapter_alone() {
     ] {
         sources(&own.join(below), &mut files);
     }
-    let adapter = own.join("src/adapters/claude_code");
-    let (inside, outside): (Vec<_>, Vec<_>) =
-        files.iter().partition(|file| file.starts_with(&adapter));
+    let adapter = |name: &str| own.join("src/adapters").join(name);
     let listed = |word: &str| {
         let found = ELSEWHERE.iter().find(|(listed, _)| *listed == word);
         found.map_or(&[][..], |(_, at)| *at)
     };
     let mut naming = Vec::new();
-    for file in &outside {
+    for file in &files {
         // In a comment too.
         let text = std::fs::read_to_string(file).unwrap();
-        for word in WORDS.into_iter().chain(AS_WRITTEN) {
-            let may = listed(word).iter().any(|at| **file == own.join(at));
-            if !may && text.contains(word) {
+        let is_of = |of: &[&str]| of.iter().any(|name| file.starts_with(adapter(name)));
+        // Those the records have, and the code of the adapter names otherwise.
+        let as_written = AS_WRITTEN.map(|word| (word, CLAUDE));
+        for (word, of) in WORDS.into_iter().chain(as_written) {
+            let may = listed(word).iter().any(|at| *file == own.join(at));
+            let is_inside = if AS_WRITTEN.contains(&word) {
+                is_of(CLAUDE)
+            } else {
+                is_of(of)
+            };
+            if !is_inside && !may && text.contains(word) {
                 naming.push((word, file));
             }
         }
     }
     assert!(naming.is_empty(), "{naming:?}");
-    // Each word looked for is one the adapter has, and each file listed for a word still has it.
-    for word in WORDS {
-        assert!(inside.iter().any(|file| codes(file, word)), "{word}");
+    // Each word looked for is one each of its adapters has, and each file listed for a word still has
+    // it.
+    for (word, of) in WORDS {
+        for name in of {
+            let has = files
+                .iter()
+                .any(|file| file.starts_with(adapter(name)) && codes(file, word));
+            assert!(has, "{name}: {word}");
+        }
     }
     for (word, at) in ELSEWHERE {
-        assert!(WORDS.contains(&word), "{word}");
+        assert!(WORDS.iter().any(|(listed, _)| *listed == word), "{word}");
         for at in at {
             let text = std::fs::read_to_string(own.join(at)).unwrap();
             assert!(text.contains(word), "{word} is not in {at}");
@@ -158,26 +190,29 @@ fn a_module_of_an_adapter_is_named_where_it_is_listed_alone() {
     let mut files = Vec::new();
     sources(&src, &mut files);
     let adapters = src.join("adapters");
-    let adapter = "claude_code";
     let mut naming = Vec::new();
     for file in files.iter().filter(|file| !file.starts_with(&adapters)) {
         let text = std::fs::read_to_string(file).unwrap();
-        for (at, _) in text.match_indices(adapter) {
-            let before = text[..at].chars().next_back();
-            let after = &text[at + adapter.len()..];
-            // A part of a longer name, such as that of a directory of fixtures.
-            if before.is_some_and(of_a_name) || after.starts_with(of_a_name) {
-                continue;
-            }
-            // None for the adapter taken in without a module, in a group or under another name.
-            let module = after.strip_prefix("::").unwrap_or_default();
-            let module = module.split(|c| !of_a_name(c)).next().unwrap_or_default();
-            let is_listed = NAMED.iter().any(|(named, by)| {
-                *named == module && by.iter().any(|by| file.starts_with(src.join(by)))
-            });
-            if !is_listed {
-                let line = text[at..].lines().next().unwrap_or_default();
-                naming.push(format!("{}: {line}", file.display()));
+        for (adapter, named) in NAMED {
+            for (at, _) in text.match_indices(adapter) {
+                let before = text[..at].chars().next_back();
+                let after = &text[at + adapter.len()..];
+                // A part of a longer name, such as that of a directory of fixtures.
+                // Nor is the directory of the user that a document writes as `.name`.
+                let is_directory = text[..at].ends_with("`.");
+                if before.is_some_and(of_a_name) || after.starts_with(of_a_name) || is_directory {
+                    continue;
+                }
+                // None for the adapter taken in without a module, in a group or under another name.
+                let module = after.strip_prefix("::").unwrap_or_default();
+                let module = module.split(|c| !of_a_name(c)).next().unwrap_or_default();
+                let is_listed = named.iter().any(|(named, by)| {
+                    *named == module && by.iter().any(|by| file.starts_with(src.join(by)))
+                });
+                if !is_listed {
+                    let line = text[at..].lines().next().unwrap_or_default();
+                    naming.push(format!("{}: {line}", file.display()));
+                }
             }
         }
     }
@@ -191,6 +226,7 @@ fn the_store_and_each_adapter_name_no_other_part_of_the_program() {
     let adapters = std::fs::read_dir(src.join("adapters")).unwrap();
     let adapters = adapters.filter(|entry| entry.as_ref().unwrap().file_name() != "mod.rs");
     assert_eq!(adapters.count(), ALONE.len() - 1, "one is not in ALONE");
+    assert_eq!(NAMED.len(), ALONE.len() - 1, "one is not in NAMED");
     for part in ALONE {
         let itself = format!("crate::{}", part.replace('/', "::"));
         let mut files = Vec::new();

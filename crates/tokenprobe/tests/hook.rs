@@ -306,6 +306,7 @@ fn made(ledger: &Path, call: &str, in_prompt: &str, hours: i64) {
             cache_write: 0,
             cache_write_split: None,
         },
+        client: None,
     });
     let (mut calls, unasked) = (common::store(ledger).calls(), Unasked::default());
     calls

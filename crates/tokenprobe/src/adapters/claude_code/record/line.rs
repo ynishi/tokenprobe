@@ -478,6 +478,7 @@ fn response_of(
         model: Some(model),
         at,
         tokens,
+        client: None,
     };
     Ok(Response {
         call,
