@@ -14,6 +14,7 @@ use tokenprobe_core::domain::call::{
 };
 use tokenprobe_core::domain::chart::Chart;
 use tokenprobe_core::domain::evidence::Strength;
+use tokenprobe_core::domain::offer::{Lack, Thing};
 use tokenprobe_core::domain::price::{Absent, PriceTable, REPORTED, Sound};
 use tokenprobe_core::domain::route::{Served, Stop, Way};
 use tokenprobe_core::domain::row::{
@@ -25,7 +26,7 @@ use tokenprobe_core::domain::words::{AccountAt, BranchName, LineId, ToolCallId};
 use tokenprobe_core::ports::End;
 use uuid::Uuid;
 
-use super::form::{self, Owned};
+use super::form::{self, Member, Owned};
 use super::handed::{Field, Handed};
 
 /// The words of the steps that tell a piece of work, as the rows and their first line write them.
@@ -88,7 +89,8 @@ pub fn header(used: &Chart, prices: &[PriceTable<Sound>], handed: &Handed) -> Va
 fn is_told(name: &str, handed: &Handed) -> bool {
     let any = |fields: &[Field]| fields.iter().any(|field| handed.hands(*field));
     match name {
-        "row" => true,
+        // `not_offered` is no field to choose: it names what is handed over alone.
+        "row" | "not_offered" => true,
         "input" => handed.hands(Field::Tokens),
         "from" => any(&[Field::Account, Field::Tags]),
         "time" => any(&[Field::At, Field::Account, Field::Tags, Field::Costs]),
@@ -126,7 +128,7 @@ fn conventions() -> BTreeMap<&'static str, String> {
         ),
         (
             "run",
-            "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others; where no record does and a form no one promises does, `started_by_strength` stands beside it and says that it is an estimate. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call; or `untold`, why it cannot be said which run it is of: `not_seen`, or `disputed`; then `session` is the conversation the call names, which can be that of a subagent".to_string(),
+            "`main` for the session itself, or the subagent a call is of; `started_by` is the tool call that started that one, null when no record names it or two name others; where no record does and a form no one promises does, `started_by_strength` stands beside it and says that it is an estimate. The row of that tool call says which call asked for it, so what is spent below a call is found by going up from each call; or `untold`, why it cannot be said which run it is of: `not_seen`, or `disputed`; then `session` is the conversation the call names, which can be that of a subagent. On the row of a tool call of which the asking call is not known, the `name` of a subagent is always null: it is on the rows of the calls of that subagent".to_string(),
         ),
         (
             "skill",
@@ -156,13 +158,22 @@ fn conventions() -> BTreeMap<&'static str, String> {
         (
             "serves",
             format!(
-                "the prompt the call was made for, and `way`, what led to it: `{}`, the ids the records and the events give; `{}`, the prompt a subagent was started in, which stands while no record of its calls is read and is always an `{}`; or `{}`, the one prompt that every instruction the call can answer leads to, read out of a form no one promises and always an `{}`, where `through` is the subagent of the call and those that started it. `stopped` says why no prompt is told: `{}`, among others, when they lead to more than one and none is chosen",
+                "the prompt the call was made for, and `way`, what led to it: `{}`, the ids the records and the events give; `{}`, the prompt a subagent was started in, which stands while no record of its calls is read and is always an `{}`; or `{}`, a way on which an id was put together or taken out of a text, or on which no id says which instruction was answered, always an `{}`. `through` has the subagents the way went by. `stopped` says why no prompt is told: `{}`, among others, when the agent of the row does not offer it",
                 way_word(Way::Records),
                 way_word(Way::Start),
                 Strength::Estimate.word(),
                 way_word(Way::Form),
                 Strength::Estimate.word(),
-                stopped(Stop::SeveralPrompts),
+                stopped(Stop::NotOffered),
+            ),
+        ),
+        (
+            "not_offered",
+            format!(
+                "what the agent of this row does not offer, by the member the row has no value for, as `run.name` for the `name` of `run`, with why: `{}`, the agent does not tell it; `{}`, no id says it; `{}`, tokenprobe does not read it. Left out when there is none. A null that is not named here means what the description of its field says",
+                lack(Lack::NotTold),
+                lack(Lack::NoId),
+                lack(Lack::NotRead),
             ),
         ),
         (
@@ -305,7 +316,58 @@ fn call<'a>(row: &'a CallRow, handed: &Handed) -> form::CallLine<'a> {
             differences: whole.differences.iter().map(difference).collect(),
             copied_in: whole.copied_in.iter().map(|id| id.as_str()).collect(),
         },
+        not_offered: not_offered(&row.lacks),
     }
+}
+
+/// The members of a row that say this thing, from the row down: the one place that says it. A row of
+/// a tool call has its run and its prompt under the names the row of a call has them under.
+fn member_of(thing: Thing) -> &'static [Member] {
+    use form::{AgentRun, CallLine, CommitOf, ServedPrompt, SkillOf, TokensOf, ToolCallLine};
+    match thing {
+        Thing::Model => &[CallLine::model],
+        Thing::At => &[CallLine::at],
+        Thing::Purpose => &[CallLine::purpose],
+        Thing::ReportedCost => &[CallLine::reported_cost],
+        Thing::CacheLifetime => &[CallLine::tokens, TokensOf::cache_write_split],
+        Thing::Skill => &[CallLine::skill],
+        Thing::SkillLoader => &[CallLine::skill, SkillOf::loaded_by],
+        Thing::Branch => &[CallLine::branch],
+        Thing::Worktree => &[CallLine::worktree],
+        Thing::Repo => &[CallLine::repo],
+        // A row is of the session itself or of a subagent, and has one of the two.
+        Thing::Prompt | Thing::PromptOfSubagent => &[CallLine::prompt],
+        Thing::AgentName => &[CallLine::run, AgentRun::name],
+        Thing::StartedBy => &[CallLine::run, AgentRun::started_by],
+        Thing::LaterInstruction => &[CallLine::serves, ServedPrompt::prompt],
+        Thing::Continued => &[CallLine::serves, ServedPrompt::continued],
+        Thing::Tool => &[ToolCallLine::tool],
+        Thing::AskedBy => &[ToolCallLine::asked_by],
+        Thing::WorkedOn => &[ToolCallLine::work],
+        Thing::Made => &[ToolCallLine::made],
+        Thing::MadeHow => &[ToolCallLine::made, CommitOf::how],
+    }
+}
+
+/// Why an agent does not offer a thing, as the rows write it.
+fn lack(why: Lack) -> &'static str {
+    match why {
+        Lack::NotTold => "not_told",
+        Lack::NoId => "no_id",
+        Lack::NotRead => "not_read",
+    }
+}
+
+/// The key `not_offered` names this thing by, for a test to hold the rows against what an agent
+/// declares.
+pub fn member_key(thing: Thing) -> String {
+    form::dotted(member_of(thing))
+}
+
+fn not_offered(lacks: &BTreeMap<Thing, Lack>) -> form::NotOffered {
+    let each = lacks.iter();
+    let each = each.map(|(thing, why)| (member_of(*thing), lack(*why)));
+    form::NotOffered(each.collect())
 }
 
 /// The name of the program that made a call.
@@ -439,6 +501,7 @@ fn tool_call<'a>(row: &'a ToolCallRow, handed: &Handed) -> form::ToolCallLine<'a
         account: placed(&row.marks.placed),
         tags: tags(&row.marks, handed),
         groups: groups(&row.marks),
+        not_offered: not_offered(&row.lacks),
     }
 }
 
@@ -726,7 +789,7 @@ pub fn stopped(why: Stop) -> &'static str {
         Stop::Loops => "loops",
         Stop::RunNotSeen => "run_not_seen",
         Stop::RunDisputed => "run_disputed",
-        Stop::SeveralPrompts => "several_prompts",
+        Stop::NotOffered => "not_offered",
     }
 }
 
@@ -782,6 +845,27 @@ mod tests {
         }
     }
 
+    /// Every thing is said of members the rows have, and no two under one name but where a row has
+    /// one of the two alone.
+    #[test]
+    fn each_thing_is_of_members_the_rows_have() {
+        let (rows, inside) = form::names();
+        let mut keys = BTreeMap::new();
+        for &thing in Thing::ALL {
+            let path = member_of(thing);
+            let (first, rest) = path.split_first().expect("a member");
+            assert!(rows.contains(first.name), "{thing:?}");
+            assert!(
+                rest.iter().all(|one| inside.contains(one.name)),
+                "{thing:?}"
+            );
+            let key: Vec<_> = path.iter().map(|one| one.name).collect();
+            if let Some(other) = keys.insert(key.join("."), thing) {
+                assert_eq!((other, thing), (Thing::Prompt, Thing::PromptOfSubagent));
+            }
+        }
+    }
+
     /// The first line names a field by its name, and none that no row has.
     #[test]
     fn the_first_line_explains_fields_the_rows_have() {
@@ -795,7 +879,9 @@ mod tests {
     #[test]
     fn the_fields_to_choose_from_are_those_of_the_rows() {
         let (mut rows, _) = form::names();
+        // Neither is one to choose.
         assert!(rows.remove("row"));
+        assert!(rows.remove("not_offered"));
         let fields: BTreeSet<_> = Field::ALL.iter().map(|field| field.name()).collect();
         assert_eq!(fields, rows);
         let all = Handed::all();

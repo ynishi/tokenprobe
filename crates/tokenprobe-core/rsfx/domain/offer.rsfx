@@ -1,0 +1,182 @@
+//! What each agent offers of the things a row can tell that an agent may not tell, and what a row
+//! says of the ones it does not offer.
+//!
+//! ```text
+//! things! { .. } ─┬─> Thing: the list
+//!                 └─> Offers: a field for each, no default ──> an adapter fills it, or does not build
+//! what a row has no value for ── Offers::lacking ──> those its agent does not offer, each with why
+//! ```
+//!
+//! What always holds:
+//!
+//! - The core chooses a way by what was told, and never by which agent it is: an offer says only what
+//!   a row writes where it has no value.
+//! - A thing that has a value on a row is not one its agent is said to lack there.
+//! - What was not seen is not what is not offered: that could have been told.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::words::ClientName;
+
+/// Why an agent does not offer a thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lack {
+    /// The agent does not tell it: checked with the client.
+    NotTold,
+    /// Only an order, a number or a time would say it, and no id does.
+    NoId,
+    /// tokenprobe reads it of no output of this agent; whether one tells it is not said.
+    NotRead,
+}
+
+/// Whether an agent offers a thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer { Offered, Not(Lack) }
+
+/// The things, one to a line. The variants, the fields of an agent's answer and the function that
+/// looks one up come from this list alone, as `listed!` does for the words of evidence.
+macro_rules! things {
+    ($($(#[$of:meta])* $field:ident, $thing:ident;)*) => {
+        /// A thing a row can tell that an agent may not tell.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Thing { $($(#[$of])* $thing,)* }
+
+        impl Thing {
+            /// Every one, in the order declared.
+            pub const ALL: &'static [Thing] = &[$(Thing::$thing,)*];
+        }
+
+        /// What one agent says of each thing. It has no default: an adapter that leaves one out does
+        /// not build. "Offered" is also what a user has to set up first, such as by hooks: what was
+        /// not told then was not seen.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct Offers { $($(#[$of])* pub $field: Offer,)* }
+
+        impl Offers {
+            /// What it says of this thing.
+            pub fn of(&self, thing: Thing) -> Offer {
+                match thing { $(Thing::$thing => self.$field,)* }
+            }
+        }
+
+        #[cfg(test)]
+        impl Offers {
+            /// The same of every thing, for a test to change what it is about.
+            pub(super) fn every(offer: Offer) -> Offers {
+                Offers { $($field: offer,)* }
+            }
+        }
+    };
+}
+
+things! {
+    /// The model that answered.
+    model, Model;
+    /// When a call was made.
+    at, At;
+    /// What a call was for.
+    purpose, Purpose;
+    /// What the provider says a call cost.
+    reported_cost, ReportedCost;
+    /// What was written to the cache, by how long it is kept.
+    cache_lifetime, CacheLifetime;
+    /// The skill a call was made in.
+    skill, Skill;
+    /// The tool call that loaded that skill.
+    skill_loader, SkillLoader;
+    /// The branch a call was made on.
+    branch, Branch;
+    /// The worktree a call was made in.
+    worktree, Worktree;
+    /// The repository a call was made in.
+    repo, Repo;
+    /// The prompt a call of the session itself names.
+    prompt, Prompt;
+    /// The prompt the row of a call of a subagent names.
+    prompt_of_subagent, PromptOfSubagent;
+    /// The name of the type of a subagent.
+    agent_name, AgentName;
+    /// The tool call that started a subagent.
+    started_by, StartedBy;
+    /// Which prompt a later instruction of a subagent was of.
+    later_instruction, LaterInstruction;
+    /// What a prompt that a notice began goes on from.
+    continued, Continued;
+    /// The name of a tool.
+    tool, Tool;
+    /// The call that asked for a tool call.
+    asked_by, AskedBy;
+    /// The places a tool call worked on.
+    worked_on, WorkedOn;
+    /// The commit a tool call made.
+    made, Made;
+    /// How that commit was made.
+    made_how, MadeHow;
+}
+
+impl Offers {
+    /// Of the things a row says nothing of, those its agent does not offer.
+    pub fn lacking(&self, untold: BTreeSet<Thing>) -> BTreeMap<Thing, Lack>
+        ensures result.iter().all(|(thing, lack)| self.of(*thing) == Offer::Not(*lack))
+        ensures result.len() <= old(untold.len())
+    {
+        let lacked = untold.into_iter().filter_map(|thing| match self.of(thing) {
+            Offer::Offered => None,
+            Offer::Not(lack) => Some((thing, lack)),
+        });
+        lacked.collect()
+    }
+}
+
+/// What each agent offers, by the client its calls are kept with: none is the client whose calls are
+/// told without one.
+#[derive(Clone, Debug)]
+pub struct Offering(BTreeMap<Option<ClientName>, Offers>);
+
+impl Offering {
+    /// Each client with what its agent offers.
+    pub fn new(each: BTreeMap<Option<ClientName>, Offers>) -> Offering
+        ensures result.0.len() == old(each.len())
+    { Offering(each) }
+
+    /// What the agent of this client offers; none of a client that is not known.
+    pub fn of(&self, client: Option<&ClientName>) -> Option<&Offers>
+        ensures result.is_some() == self.0.contains_key(&client.cloned())
+    { self.0.get(&client.cloned()) }
+}
+
+#[cfg(test)]
+impl Offering {
+    /// What the tests of the read side say of the client of their calls, which is named with none:
+    /// all is offered but which prompt a later instruction was of.
+    #[no_contract = "made for tests"]
+    pub(super) fn of_tests() -> Offering {
+        let but = Offers { later_instruction: Offer::Not(Lack::NoId), ..Offers::every(Offer::Offered) };
+        Offering::new(BTreeMap::from([(None, but)]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_an_agent_lacks_is_of_what_the_row_says_nothing_of() {
+        let offers = Offers {
+            model: Offer::Not(Lack::NotRead),
+            later_instruction: Offer::Not(Lack::NoId),
+            ..Offers::every(Offer::Offered)
+        };
+        let untold = BTreeSet::from([Thing::Model, Thing::At]);
+        assert_eq!(offers.lacking(untold), BTreeMap::from([(Thing::Model, Lack::NotRead)]));
+        assert!(offers.lacking(BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn a_client_that_is_not_known_has_no_answer() {
+        let offering = Offering::of_tests();
+        assert!(offering.of(None).is_some());
+        assert!(offering.of(Some(&ClientName::known("another"))).is_none());
+        assert_eq!(Thing::ALL.iter().collect::<BTreeSet<_>>().len(), Thing::ALL.len());
+    }
+}

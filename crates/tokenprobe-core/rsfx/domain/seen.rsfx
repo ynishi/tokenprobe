@@ -23,6 +23,7 @@
 //!   the places of a run, none is said.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use super::call::{Call, Site};
 use super::label::Placed;
@@ -37,6 +38,28 @@ pub enum Say<T> { Is(T), Isnt, Unsaid }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Stand { pub branch: Say<BranchName>, pub worktree: Say<WorktreeName>, pub repo: Option<RepoName> }
 
+/// Where a step stands in its conversation. The ledger counts from zero; an adapter whose client
+/// counts otherwise translates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StepNumber { First, Later(NonZeroU64) }
+
+impl StepNumber {
+    /// The step of a number that is counted from zero.
+    pub fn counted_from_zero(number: u64) -> StepNumber
+        ensures result.number() == number
+    { NonZeroU64::new(number).map_or(StepNumber::First, StepNumber::Later) }
+
+    /// Its number, counted from zero.
+    pub fn number(self) -> u64
+        ensures (result == 0) == (self == StepNumber::First)
+    {
+        match self {
+            StepNumber::First => 0,
+            StepNumber::Later(number) => number.get(),
+        }
+    }
+}
+
 /// What was looked at: a tool call before it ran, a run at its end, or a run before a model was
 /// called in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,7 +68,10 @@ pub enum Look {
     Ended(Placed),
     /// Before a model was called, in the run known by `own`, with the number of the step to come.
     /// `within` is worked out with the strands, and never kept.
-    Called { own: SessionId, step: u64, within: Option<Placed> },
+    ///
+    /// Whoever says one looks before every call of a model. By that promise alone, as many of them
+    /// seen of a run as calls are told of it are all of the run, and with fewer no place is said.
+    Called { own: SessionId, step: StepNumber, within: Option<Placed> },
 }
 
 /// One look at a place while the work went on. A union of these is held, and none is refused.
@@ -81,7 +107,7 @@ pub struct Sightings {
     within: BTreeMap<RunKey, BTreeSet<ToolCallId>>,
     ended: BTreeMap<RunKey, BTreeSet<Stand>>,
     /// Of each run, what was seen before each model call of it, by the number of its step.
-    called: BTreeMap<RunKey, BTreeMap<u64, BTreeSet<Stand>>>,
+    called: BTreeMap<RunKey, BTreeMap<StepNumber, BTreeSet<Stand>>>,
 }
 
 /// Where a call was made, by all that counts. The row and the estimate read this and nothing else.

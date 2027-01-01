@@ -21,9 +21,14 @@ and this project adheres to
   has no account yet, and a label of a turn reaches the subagents started in it, as an
   estimate. A run of which a hook was lost has no place on its rows.
 - A row of such a subagent says which tool call started it in `run.started_by`, with
-  `run.started_by_strength`. Where its instructions came from several prompts the row says
-  `several_prompts` and none is chosen, and `serves.way` can be `form`. The first go of a
-  subagent says `start_not_seen` while what started it was not seen.
+  `run.started_by_strength`. What it does first serves the prompt it was started in, as an
+  estimate, and `serves.way` says `form`; it says `start_not_seen` while what started it was
+  not seen. Which prompt a later instruction to it served is not offered: those rows say
+  `not_offered` in `serves.stopped`, take no label of a prompt, and their `work` does not
+  rest on a prompt. A label of the subagent covers all it does.
+- The rows of Codex and of the Antigravity CLI name in `not_offered` what their agent does
+  not offer and the row has no value for, with why: `not_told`, `no_id` or `not_read`. The
+  rows of Claude Code are what they were.
 - The session records of Codex are read: its calls with their tokens, models, sessions,
   subagents and tool calls, and the worktree and repository they were made in. After the
   update the next start of `listen` takes in those that changed since it began to follow

@@ -270,9 +270,11 @@ its turn.
 With the hooks, a row also has the branch, worktree and repository of where its
 response was made. The agent is told to label at the start of each turn, and so
 is a subagent that has no account yet, and a label of a turn reaches the
-subagents started in it, as an estimate. Some things are not told: a run that
-lost a hook has no place, and a subagent that was given instructions in several
-turns does not say which one a later part of its work served.
+subagents started in it, as an estimate: what a subagent does first serves the
+turn it was started in. Which turn a further message to it was of is not
+offered, so the calls of that later work take no label of a turn: the subagent
+labels them, or is named. A run that lost a hook has no place. Where a row has no
+value for something its agent does not offer, `not_offered` names it with why.
 
 ## Accounts, tags and groups
 

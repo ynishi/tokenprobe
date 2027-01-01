@@ -15,6 +15,7 @@ use tokenprobe_core::domain::chart::{Change, Chart, ChartRefused, InUse};
 use tokenprobe_core::domain::evidence::{KnownBy, Strength, Warrant};
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Subject};
+use tokenprobe_core::domain::offer::Offering;
 use tokenprobe_core::domain::price::{Draft, LIST, Price, PriceTable, Priced, Rates, Sound};
 use tokenprobe_core::domain::provided;
 use tokenprobe_core::domain::route::{Served, Stop};
@@ -35,9 +36,9 @@ use tokenprobe_core::domain::words::{
     SessionId, StrandId, ToolCallId, ToolName, TurnId, Writer,
 };
 use tokenprobe_core::ports::{
-    Aggregate, CallRepository, ChartRepository, Clock, End, GroupRepository, Ids, LabelRepository,
-    OutputFailed, PriceRepository, RepositoryFailed, Revision, RowOutput, RulesRepository,
-    SubagentRepository, Unended, Written,
+    Agents, Aggregate, CallRepository, ChartRepository, Clock, End, GroupRepository, Ids,
+    LabelRepository, OutputFailed, PriceRepository, RepositoryFailed, Revision, RowOutput,
+    RulesRepository, SubagentRepository, Unended, Written,
 };
 
 type Kept<T> = Result<T, RepositoryFailed>;
@@ -459,6 +460,15 @@ impl GroupRepository for Groups {
     }
 }
 
+/// No agent is said to offer or to lack anything.
+struct Undeclared;
+
+impl Agents for Undeclared {
+    fn offering(&self) -> Offering {
+        Offering::new(BTreeMap::new())
+    }
+}
+
 struct Noon;
 
 impl Clock for Noon {
@@ -553,6 +563,7 @@ impl Ledger {
     fn write(&self) -> Out {
         let mut out = Out::default();
         let end = rows::write(
+            &Undeclared,
             &self.calls,
             &self.charts,
             &self.groups,

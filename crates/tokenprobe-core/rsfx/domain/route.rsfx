@@ -6,32 +6,33 @@
 //!   Opening ─> the tool call that started a ─> the call that asked for it ─> as above
 //!   Later(p) ─> p, when a call of the session made in p sent a message to a
 //!   Copied ─> the same call, as one of the run that started a
-//!   OfTurn(t) ─> the go P the instruction of t was given in ─> the run that asked in P for the tool
-//!                call that started a, or by which the session itself sent a a message
+//!   OfTurn(t) ─> who gave the instruction of t (`instruction_of`)
+//!     the go P it was given in is told ─> the run that asked in P for the tool call that started a,
+//!                                         or by which the session itself sent a a message
+//!     else t is the first go of a, as a strand tells ─> the run that asked for the start of a,
+//!                                                       an estimate
+//!     else, of a later go ─> stopped: not offered, where the agent does not offer which prompt it
+//!                            was of; else not seen
 //!                  ─> that run is the session ─> P is its prompt
 //!                  └> it is a subagent ───────> what its go answers, as above
 //!   not seen yet: no record of it is read ─> up through the parents to the subagent the session
 //!                 itself started ─> the prompt it began in, an estimate
-//!
-//! a subagent whose goes strands tell of, where no id says which instruction a go answers
-//!   its go ─> every run that can have given the instruction: what asked for its start, what sent it
-//!             a message ─> each of them followed up as above ─> the one prompt they all lead to,
-//!             an estimate; several, and none is chosen
 //! ```
 //!
 //! What always holds:
 //!
 //! - The prompt a line of a subagent carries is never taken for the one it serves.
 //! - A go is not believed by its id alone: a tool call of it has to have started the subagent, or to
-//!   have sent it the message.
+//!   have sent it the message. The first go of a subagent that a strand tells of is taken for what
+//!   asked for its start, and that is an estimate.
+//! - No way is chosen by which agent it is. What its agent offers says only why a way that stops
+//!   stopped.
 //! - No time and no order is read.
 //! - From a call or a tool call of which it cannot be said which run it is of there is no way, and it
 //!   is said so (`without_a_run`): it is not taken for one of the session itself.
 //! - A way a record stops falls back to nothing. What began the subagent stands only while no record
 //!   says what the call answers, which tool call started it, or which call asked for that one, and
 //!   gives way to the records that say it.
-//! - Where all a go can answer is followed, one way that stops stops the go. Of the reasons the first
-//!   in the order of `Stop`, then of the ids, is said: the order in which things were told says none.
 //! - A way is no surer than the least sure of its steps.
 
 use std::collections::BTreeSet;
@@ -39,11 +40,11 @@ use std::collections::BTreeSet;
 use super::call::{Answers, AskedIn, Asker, Call, Run, Whole};
 use super::evidence::{KnownBy, Strength};
 use super::label::Subject;
+use super::offer::{Offer, Offering, Offers};
 use super::scope::{told_or, Scope, Settled, WhoAsked};
-use super::strand::{Goes, Instructed};
 use super::subagent::{Parent, Subagent};
 use super::told::Unsure;
-use super::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
+use super::words::{AgentId, AgentKey, ClientName, PromptId, SessionId, ToolCallId, TurnId};
 
 /// Why the prompt a call served cannot be told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,9 +54,8 @@ pub enum Stop {
     /// Which run made it, or asked for it, cannot be said: nothing tells of it, or two tell
     /// differently.
     RunNotSeen, RunDisputed,
-    /// Its instructions were given in more than one prompt, and which one this go answers is not
-    /// told.
-    SeveralPrompts,
+    /// It is a later instruction of a subagent, and its agent does not offer which prompt one was of.
+    NotOffered,
 }
 
 /// The stop of a run that cannot be said.
@@ -78,8 +78,8 @@ pub enum Way {
     Records,
     /// No record of the subagent is read yet: it is the prompt its start was told in.
     Start,
-    /// An id on the way was put together or taken out of a text, or no id says which instruction a
-    /// go answers: through are then the subagent and those that started it.
+    /// An id on the way was put together or taken out of a text, or the way goes by the first go of
+    /// a subagent, of which no id says which instruction it answered.
     Form,
 }
 
@@ -140,7 +140,8 @@ pub fn carried(whole: &Whole) -> Option<&PromptId> {
 /// The prompt the call served.
 // A scope and a call made apart seldom name one subagent: it takes many to come to an estimate.
 #[property(cases = 50000, seed = 1)]
-pub fn served(scope: &Scope, whole: &Whole) -> Served
+pub fn served(scope: &Scope, offering: &Offering, whole: &Whole) -> Served
+    ensures !matches!(result, Served::Stopped { why: Stop::NotOffered, .. }) || offering.of(client_of(whole)).is_some_and(|offers| offers.later_instruction != Offer::Offered)
     ensures !matches!((&result, &whole.run), (Served::Prompt { way: Way::Start, .. }, Ok(Run::Main)))
     ensures !matches!(&result, Served::Prompt { way: Way::Start, through, .. } if through.is_empty())
     ensures !matches!((&result, &whole.run), (Served::Prompt { way: Way::Form, .. }, Ok(Run::Main)))
@@ -148,32 +149,39 @@ pub fn served(scope: &Scope, whole: &Whole) -> Served
     covers matches!(result, Served::Prompt { way: Way::Start, .. })
 {
     match whole.run {
-        Ok(_) => served_from(scope, &whole.session, Spot::Call(whole)),
+        Ok(_) => served_from(scope, offering.of(client_of(whole)), &whole.session, Spot::Call(whole)),
         Err(why) => without_a_run(why),
     }
 }
 
 /// The prompt a tool call served that a run asked for, by no call that is known.
-pub fn served_in(scope: &Scope, asked: &AskedIn) -> Served
+pub fn served_in(scope: &Scope, offering: &Offering, asked: &AskedIn) -> Served
     ensures !matches!(result, Served::Prompt { way: Way::Start, .. })
     ensures !matches!(asked.by, Asker::Main(_)) || result.prompt().is_some()
-{ served_from(scope, &asked.session, Spot::Asked(asked)) }
+    ensures !matches!(result, Served::Stopped { why: Stop::NotOffered, .. }) || offering.of(asked.client.as_ref()).is_some_and(|offers| offers.later_instruction != Offer::Offered)
+{ served_from(scope, offering.of(asked.client.as_ref()), &asked.session, Spot::Asked(asked)) }
+
+/// The client of the call a way starts from: what its agent offers is looked up by that alone. The
+/// ids met on the way up need not name one.
+fn client_of(whole: &Whole) -> Option<&ClientName> {
+    whole.client.as_ref().map(|client| &client.name)
+}
 
 /// What the way goes up from.
 #[derive(Clone, Copy)]
 enum Spot<'a> { Call(&'a Whole), Asked(&'a AskedIn) }
 
 /// The prompt a way from here leads to, and those it continues.
-fn served_from(scope: &Scope, session: &SessionId, from: Spot<'_>) -> Served {
+fn served_from(scope: &Scope, offers: Option<&Offers>, session: &SessionId, from: Spot<'_>) -> Served {
     let mut through = Vec::new();
-    let Reached { id, way } = match follow(scope, from, &mut through) {
+    let Reached { id, way } = match follow(scope, offers, from, &mut through) {
         Ok(reached) => reached,
         Err(Stopped { why, at }) => return Served::Stopped { why, at },
     };
     let mut id = id;
     let mut continued = Vec::new();
     let mut come_by = BTreeSet::from([id.clone()]);
-    while let Some(before) = continued_from(scope, session, &id) {
+    while let Some(before) = continued_from(scope, offers, session, &id) {
         // Each step adds a prompt, so the way ends.
         if !come_by.insert(before.clone()) {
             break;
@@ -192,14 +200,14 @@ struct Stopped { why: Stop, at: Option<AgentId> }
 /// The prompt this one continues: the one served by what asked for the tool call its notice is about.
 /// None when no single notice began it, and when the records do not lead from there to one: a guess at
 /// a start is no ground to go on from.
-fn continued_from(scope: &Scope, session: &SessionId, prompt: &PromptId) -> Option<PromptId> {
+fn continued_from(scope: &Scope, offers: Option<&Offers>, session: &SessionId, prompt: &PromptId) -> Option<PromptId> {
     let Ok(tool_call) = scope.begun_by(session, prompt) else { return None };
     let Ok(asking) = asking(scope, tool_call) else { return None };
     let from = match asking {
         Asking::Call(settled) => Spot::Call(&settled.whole),
         Asking::Run(asked) => Spot::Asked(asked),
     };
-    match follow(scope, from, &mut Vec::new()) {
+    match follow(scope, offers, from, &mut Vec::new()) {
         Ok(Reached { id, way: Way::Records }) => Some(id),
         Ok(Reached { way: Way::Start | Way::Form, .. }) | Err(Stopped { .. }) => None,
     }
@@ -207,10 +215,10 @@ fn continued_from(scope: &Scope, session: &SessionId, prompt: &PromptId) -> Opti
 
 /// Goes up from run to run; `through` takes the subagents on the way, the nearest first. The way is as
 /// sure as the least sure of the ids it came by.
-fn follow(scope: &Scope, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
+fn follow(scope: &Scope, offers: Option<&Offers>, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
     let whole = match from {
         Spot::Call(whole) => whole,
-        Spot::Asked(asked) => return go_up(scope, asked, KnownBy::SameId.strength(), through),
+        Spot::Asked(asked) => return go_up(scope, offers, asked, KnownBy::SameId.strength(), through),
     };
     let mut sure = KnownBy::SameId.strength();
     // The call that is followed, and the run it is followed in: another than its own of a copy.
@@ -262,7 +270,7 @@ fn follow(scope: &Scope, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<R
                 }
                 Ok((Asking::Run(asked), tie)) => {
                     through.push(agent);
-                    return go_up(scope, asked, sure.along(tie), through);
+                    return go_up(scope, offers, asked, sure.along(tie), through);
                 }
                 Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => return unsaid(why, through),
                 Err(why) => return Err(stopped(why)),
@@ -281,7 +289,7 @@ fn follow(scope: &Scope, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<R
             Ok(Answers::Untold) => return Err(stopped(Stop::AnswerUntold)),
             Ok(Answers::OfTurn(turn)) => {
                 let own = Asker::Agent { id: agent, turn: turn.clone() };
-                return go_up(scope, &AskedIn { session: key.session, client: None, by: own }, sure, through);
+                return go_up(scope, offers, &AskedIn { session: key.session, client: None, by: own }, sure, through);
             }
             Err(Stop::AnswerNotSeen) => return unsaid(Stop::AnswerNotSeen, through),
             Err(why) => return Err(stopped(why)),
@@ -289,10 +297,10 @@ fn follow(scope: &Scope, from: Spot<'_>, through: &mut Vec<AgentId>) -> Result<R
     }
 }
 
-/// Goes up from the go of a run by what each go answers. It falls back to no estimate: a go names the
-/// one its instruction was given in, or the way stops. From a subagent whose goes strands tell of, no
-/// go names that: all it can answer are followed (`seemed`). `sure` is how sure the way to here is.
-fn go_up<'a>(scope: &'a Scope, from: &'a AskedIn, mut sure: Strength, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
+/// Goes up from the go of a run by who gave the instruction of each go (`instruction_of`). It falls
+/// back to no estimate: a go leads to the one its instruction was given in, or the way stops. `sure`
+/// is how sure the way to here is.
+fn go_up<'a>(scope: &'a Scope, offers: Option<&Offers>, from: &'a AskedIn, mut sure: Strength, through: &mut Vec<AgentId>) -> Result<Reached, Stopped> {
     let mut asked = from;
     let mut seen = BTreeSet::new();
     loop {
@@ -301,115 +309,42 @@ fn go_up<'a>(scope: &'a Scope, from: &'a AskedIn, mut sure: Strength, through: &
             Asker::Agent { id, turn } => (id, turn),
         };
         let stopped = |why| Stopped { why, at: Some(agent.clone()) };
+        let key = AgentKey { session: asked.session.clone(), agent: agent.clone() };
         // Each step up comes to another go of a subagent, so the way ends.
-        if !seen.insert((agent, turn)) {
+        if !seen.insert((key.clone(), turn)) {
             return Err(stopped(Stop::Loops));
         }
-        let key = AgentKey { session: asked.session.clone(), agent: agent.clone() };
-        if scope.goes(&key).is_some() {
-            let reached = seemed(scope, &key, turn)?;
-            // The ways up can be several: through is who started whom, not a way that was gone.
-            for (above, _) in line_above(scope, &key.session, Parent::Agent(key.agent.clone())) {
-                if !through.contains(&above) {
-                    through.push(above);
-                }
-            }
-            return Ok(reached);
-        }
-        let (up, step) = gave(scope, &key, turn).map_err(stopped)?;
+        let (up, step) = instruction_of(scope, offers, &key, turn).map_err(stopped)?;
         asked = up;
         sure = sure.along(step);
         through.push(agent.clone());
     }
 }
 
-/// The one prompt every instruction this go can answer leads to. Every run that can have given one is
-/// followed up, and what leads back to where it was is dropped.
-fn seemed(scope: &Scope, key: &AgentKey, turn: &TurnId) -> Result<Reached, Stopped>
-    requires !key.agent.as_str().is_empty()
-    ensures result.as_ref().map_or(true, |reached| reached.way == Way::Form)
+/// Who gave the subagent the instruction of a go, and how sure that is: the one place that says it.
+/// It chooses by what was told alone, and by no agent's name.
+///
+/// Where the go of a run in which the instruction was given is told, `gave` says who asked in it.
+/// Where it is not, the first go of the subagent answers what asked for its start, as an estimate:
+/// no id says which instruction it answered. A later go then leads to nothing that can be told, and
+/// of an agent that does not offer which prompt a later instruction was of, the way says that.
+fn instruction_of<'a>(scope: &'a Scope, offers: Option<&Offers>, key: &AgentKey, turn: &TurnId) -> Result<(&'a AskedIn, Strength), Stop>
+    ensures !matches!(result, Err(Stop::NotOffered)) || offers.is_some_and(|offers| offers.later_instruction != Offer::Offered) && scope.opened(key).is_ok_and(|first| first != turn)
+    ensures !matches!(result, Ok((_, Strength::Record))) || scope.subagent(key).is_some_and(|told| told.given_in(turn).is_ok())
 {
-    // Each is of the session of what asked, which need not be the one started from.
-    let mut left = vec![(key.clone(), turn.clone())];
-    let mut seen = BTreeSet::new();
-    let mut prompts = BTreeSet::new();
-    let mut stops = BTreeSet::new();
-    while let Some((of, turn)) = left.pop() {
-        if !seen.insert((of.clone(), turn.clone())) {
-            continue;
-        }
-        let asked = match scope.goes(&of) {
-            Some(goes) => can_have_given(scope, &of, goes, &turn),
-            // The way through here is an estimate by no id saying which instruction was answered.
-            None => gave(scope, &of, &turn).map(|(one, _)| vec![one]),
-        };
-        match asked {
-            Ok(asked) => {
-                for one in asked {
-                    match &one.by {
-                        Asker::Main(prompt) => {
-                            prompts.insert(prompt.clone());
-                        }
-                        Asker::Agent { id, turn } => {
-                            let above = AgentKey { session: one.session.clone(), agent: id.clone() };
-                            left.push((above, turn.clone()));
-                        }
-                    }
-                }
-            }
-            Err(why) => {
-                stops.insert((why, of.agent));
-            }
-        }
+    match scope.subagent(key).map_or(Err(Unsure::NotSeen), |told| told.given_in(turn)) {
+        Ok(_) | Err(Unsure::Disputed) => return gave(scope, key, turn),
+        Err(Unsure::NotSeen) => {}
     }
-    if let Some((why, agent)) = stops.pop_first() {
-        return Err(Stopped { why, at: Some(agent) });
+    let first = told_or(scope.opened(key), Stop::AnswerNotSeen, Stop::Disputed)?;
+    if first != turn {
+        let lacked = offers.is_some_and(|offers| offers.later_instruction != Offer::Offered);
+        return Err(if lacked { Stop::NotOffered } else { Stop::AnswerNotSeen });
     }
-    let stopped = |why| Stopped { why, at: Some(key.agent.clone()) };
-    match (prompts.pop_first(), prompts.is_empty()) {
-        (Some(id), true) => Ok(Reached { id, way: Way::Form }),
-        (Some(_), false) => Err(stopped(Stop::SeveralPrompts)),
-        (None, _) => Err(stopped(Stop::Loops)),
-    }
-}
-
-/// Every run that can have given the instruction of a go: what asked for the start of the subagent,
-/// what sent it a message, or both, as its goes and the messages that were seen say. One of which it
-/// cannot be said stops all.
-fn can_have_given<'a>(scope: &'a Scope, key: &AgentKey, goes: &Goes, turn: &TurnId) -> Result<Vec<&'a AskedIn>, Stop>
-    requires !key.agent.as_str().is_empty()
-    ensures result.as_ref().map_or(true, |asked| !asked.is_empty())
-{
-    let messages: Vec<&ToolCallId> = scope.messages_to(key).collect();
-    let instructed = told_or(goes.instructed(turn, messages.len()), Stop::AnswerNotSeen, Stop::Disputed)?;
-    let (by_start, by_message) = match instructed {
-        Instructed::ByItsStart => (true, false),
-        Instructed::ByItsStartOrAMessage => (true, true),
-        Instructed::ByAMessage => (false, true),
-    };
-    let mut each = Vec::new();
-    if by_start {
-        each.push(asked_to_start(scope, key).map(|(asking, _)| asking));
-    }
-    if by_message {
-        each.extend(messages.into_iter().map(|tool_call| asking(scope, tool_call)));
-    }
-    let (mut asked, mut why) = (Vec::new(), BTreeSet::new());
-    for one in each {
-        match one {
-            Ok(Asking::Run(run)) => asked.push(run),
-            Ok(Asking::Call(_)) => {
-                why.insert(Stop::NotConfirmed);
-            }
-            Err(stop) => {
-                why.insert(stop);
-            }
-        }
-    }
-    match why.pop_first() {
-        Some(why) => Err(why),
-        None if asked.is_empty() => Err(Stop::AnswerNotSeen),
-        None => Ok(asked),
+    match asked_to_start(scope, key)? {
+        (Asking::Run(asked), _) => Ok((asked, Strength::Estimate)),
+        // What asks by a call is followed by what that call answers, and no go leads up by one.
+        (Asking::Call(_), _) => Err(Stop::NotConfirmed),
     }
 }
 
@@ -672,7 +607,7 @@ fn prop_the_way_is_the_same_in_any_order(told: Vec<u8>) -> bool
     });
     let of = |records: &Records| {
         let scope = records.scope();
-        scope.call(&CallId::known("c")).map(|settled| served(&scope, &settled.whole))
+        scope.call(&CallId::known("c")).map(|settled| served(&scope, &Offering::of_tests(), &settled.whole))
     };
     let Some(there) = of(&records) else { return false };
     let is_told = |fact: u8| told.iter().any(|one| one % 8 == fact);
@@ -711,7 +646,7 @@ fn prop_the_way_by_goes_is_the_same_in_any_order(told: Vec<u8>) -> bool
     });
     let of = |records: &Records| {
         let scope = records.scope();
-        scope.call(&CallId::known("c")).map(|settled| served(&scope, &settled.whole))
+        scope.call(&CallId::known("c")).map(|settled| served(&scope, &Offering::of_tests(), &settled.whole))
     };
     let there = of(&tell(&mut told.iter()));
     let is_told = |fact: u8| told.iter().any(|one| one % 8 == fact);
@@ -750,7 +685,8 @@ fn prop_strands_and_hooks_say_the_same_in_any_order(told: Vec<u8>) -> bool
     });
     let of = |records: &Records| {
         let scope = records.scope();
-        let each = scope.calls().map(|settled| (settled.whole.id.clone(), served(&scope, &settled.whole), settled.stood.clone()));
+        let offering = Offering::of_tests();
+        let each = scope.calls().map(|settled| (settled.whole.id.clone(), served(&scope, &offering, &settled.whole), settled.stood.clone()));
         each.collect::<Vec<_>>()
     };
     of(&tell(&mut told.iter())) == of(&tell(&mut told.iter().rev()).turned())
@@ -758,6 +694,9 @@ fn prop_strands_and_hooks_say_the_same_in_any_order(told: Vec<u8>) -> bool
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use super::super::seen::StepNumber;
     use super::super::strand::Strand;
     use super::super::words::{StrandId, TurnId};
     use super::*;
@@ -848,7 +787,10 @@ mod tests {
         let records = child().asked_within("t", Some("a"), "a1", |_| {}).asked_within("u", None, "p", |_| {});
         let scope = records.scope();
         let of = |id| match scope.who_asked(&ToolCallId::known(id)) {
-            WhoAsked::Run(asked) => (served_in(&scope, asked), asker_started_by(&scope, asked).map(|(id, _)| id.clone())),
+            WhoAsked::Run(asked) => {
+                let served = served_in(&scope, &Offering::of_tests(), asked);
+                (served, asker_started_by(&scope, asked).map(|(id, _)| id.clone()))
+            }
             other @ (WhoAsked::Call(_) | WhoAsked::Unplaced { .. } | WhoAsked::Unknown(_)) => panic!("{other:?}"),
         };
         assert_eq!(of("t"), (at("p", vec![agent("a")]), Some(ToolCallId::known("of_a"))));
@@ -871,7 +813,7 @@ mod tests {
     }
 
     fn served_by(records: &Records, call: &'static str) -> Served {
-        of(records, call, |scope, settled| served(scope, &settled.whole))
+        of(records, call, |scope, settled| served(scope, &Offering::of_tests(), &settled.whole))
     }
 
     fn line(records: &Records, call: &'static str) -> Vec<AgentId> {
@@ -1192,63 +1134,89 @@ mod tests {
         Served::Prompt { id: prompt(id), way: Way::Form, through, continued: Vec::new() }
     }
 
+    /// What is lacked is said of a later go however many messages were seen, and of which prompt.
     #[test]
-    fn a_go_serves_the_one_prompt_every_instruction_it_can_answer_leads_to() {
-        let records = by_goes();
-        assert_eq!(served_by(&records, "ca"), by_form("e1", vec![agent("a")]));
-        assert_eq!(served_by(&records, "cb"), by_form("e1", vec![agent("b"), agent("a")]));
-        assert_eq!(served_by(&records, "ca2"), by_form("e1", vec![agent("a")]));
-        assert_eq!(served_by(&records.turned(), "ca2"), served_by(&records, "ca2"));
-        assert_eq!(served_by(&records, "cb").way_to(&prompt("e1")), Strength::Estimate);
-
-        // A later prompt sends a message, and it begins a go: the later goes can answer either.
-        let later = again(by_goes(), "e2").step("a", 9, "a3").model_call("ca3", "a", "a3");
-        assert_eq!(served_by(&later, "ca"), by_form("e1", vec![agent("a")]));
-        assert_eq!(served_by(&later, "cb"), by_form("e1", vec![agent("b"), agent("a")]));
-        assert_eq!(served_by(&later, "ca2"), stopped(Stop::SeveralPrompts, "a"));
-        assert_eq!(served_by(&later, "ca3"), stopped(Stop::SeveralPrompts, "a"));
-        // The message came while a go was at work: the first go can have answered it too.
-        let at_work = again(by_goes(), "e2");
-        assert_eq!(served_by(&at_work, "ca"), stopped(Stop::SeveralPrompts, "a"));
-        assert_eq!(served_by(&at_work, "cb"), stopped(Stop::SeveralPrompts, "b"));
-        // The same prompt twice is one.
-        let same = again(by_goes(), "e1");
-        assert_eq!(served_by(&same, "ca"), by_form("e1", vec![agent("a")]));
-        assert_eq!(served_by(&same, "cb"), by_form("e1", vec![agent("b"), agent("a")]));
-        // Two messages that one later go was given.
-        let two = again(by_goes(), "e1").asked_on("more", "s", "e1").messaged("a", "more");
-        assert_eq!(served_by(&two, "ca2"), by_form("e1", vec![agent("a")]));
+    fn a_later_go_says_that_which_prompt_it_served_is_not_offered() {
+        let not_offered = stopped(Stop::NotOffered, "a");
+        let alone = Records::new().step("s", 0, "e1").asked_on("start_a", "s", "e1").seems("a", "start_a");
+        let alone = alone.step("a", 0, "a1").step("a", 5, "a2").model_call("ca2", "a", "a2");
+        assert_eq!(served_by(&alone, "ca2"), not_offered);
+        // The report of `b`, then one more of the same prompt, and one of a later prompt.
+        for records in [by_goes(), again(by_goes(), "e1"), again(by_goes(), "e2")] {
+            assert_eq!(served_by(&records, "ca2"), not_offered);
+            assert_eq!(served_by(&records.turned(), "ca2"), not_offered);
+        }
+        // Of a client that has no answer on record it is not seen, and no more is said.
+        let scope = alone.scope();
+        let whole = &scope.call(&CallId::known("ca2")).unwrap().whole;
+        let unknown = served(&scope, &Offering::new(BTreeMap::new()), whole);
+        assert_eq!(unknown, stopped(Stop::AnswerNotSeen, "a"));
     }
 
     #[test]
-    fn a_message_that_was_not_seen_leaves_a_later_go_untold_and_the_first_as_it_was() {
-        let records = by_goes().step("a", 9, "a3").model_call("ca3", "a", "a3");
-        assert_eq!(served_by(&records, "ca2"), stopped(Stop::AnswerNotSeen, "a"));
-        assert_eq!(served_by(&records, "ca"), by_form("e1", vec![agent("a")]));
-        // The event of the step with the number zero is not there.
-        let no_first = Records::new().step("s", 0, "e1").step("a", 4, "a1").model_call("ca", "a", "a1");
+    fn the_first_go_serves_the_prompt_the_subagent_was_started_in_as_an_estimate() {
+        // Messages of the same and of another prompt can have come while it was at work.
+        for records in [by_goes(), again(by_goes(), "e1"), again(by_goes(), "e2")] {
+            let served = served_by(&records, "ca");
+            assert_eq!(served, by_form("e1", vec![agent("a")]));
+            assert_eq!(served.way_to(&prompt("e1")), Strength::Estimate);
+            assert_eq!(served_by(&records.turned(), "ca"), served);
+        }
+        // The step with the number zero is not there, and two are told of it.
+        let no_first = Records::new().step("s", 0, "e1").asked_on("start_a", "s", "e1").seems("a", "start_a");
+        let no_first = no_first.step("a", 4, "a1").model_call("ca", "a", "a1");
         assert_eq!(served_by(&no_first, "ca"), stopped(Stop::AnswerNotSeen, "a"));
-        let two_firsts = by_goes().step("a", 0, "other");
-        assert_eq!(served_by(&two_firsts, "ca"), stopped(Stop::Disputed, "a"));
+        assert_eq!(served_by(&by_goes().step("a", 0, "other"), "ca"), stopped(Stop::Disputed, "a"));
+        // Of the start: nothing tells of it, its tool call is not there, the run that asked for it
+        // cannot be said, a call asked for it.
+        let child = || Records::new().step("s", 0, "e1").step("a", 0, "a1").model_call("ca", "a", "a1");
+        let unsent = child().seems("a", "nowhere");
+        let untold = child().asked_on("lost", "nobody", "x").seems("a", "lost");
+        let by_a_call = child().call("main", None, Some("e1")).asked("main", "start_a").seems("a", "start_a");
+        let cases = [
+            (child(), Stop::StartNotSeen),
+            (unsent, Stop::ToolCallNotSeen),
+            (untold, Stop::RunNotSeen),
+            (by_a_call, Stop::NotConfirmed),
+        ];
+        for (records, why) in cases {
+            assert_eq!(served_by(&records, "ca"), stopped(why, "a"));
+            assert_eq!(served_by(&records.turned(), "ca"), stopped(why, "a"));
+        }
+    }
+
+    /// A record says in which go the instruction of the later go was given, and the session did not
+    /// start `a` there. A hook alone tells that it wrote to `a` in it, which leads nowhere.
+    #[test]
+    fn a_message_a_hook_alone_tells_of_changes_no_way() {
+        let given = || by_goes().given("a", "a2", "e2");
+        let without = given().step("s", 7, "e2").asked_on("again", "s", "e2");
+        let with = again(given(), "e2");
+        for records in [without, with.turned(), with] {
+            assert_eq!(served_by(&records, "ca2"), stopped(Stop::NotConfirmed, "a"));
+        }
     }
 
     #[test]
-    fn a_way_by_goes_that_stops_says_why_whatever_the_order() {
-        let child = || Records::new().step("s", 0, "e1").step("a", 0, "a1").model_call("ca", "a", "a1");
-        assert_eq!(served_by(&child(), "ca"), stopped(Stop::StartNotSeen, "a"));
-        let unsent = child().seems("a", "nowhere");
-        assert_eq!(served_by(&unsent, "ca"), stopped(Stop::ToolCallNotSeen, "a"));
-        // No start and a message whose tool call is not there: one reason, in either order.
-        let both = child().messaged("a", "nowhere");
-        assert_eq!(served_by(&both, "ca"), stopped(Stop::StartNotSeen, "a"));
-        assert_eq!(served_by(&both.turned(), "ca"), stopped(Stop::StartNotSeen, "a"));
-        // Of the message the run that sent it cannot be said.
-        let untold = by_goes().asked_on("lost", "nobody", "x").messaged("a", "lost");
-        assert_eq!(served_by(&untold, "ca2"), stopped(Stop::RunNotSeen, "a"));
-        // A message only a hook told of stops the go that can have answered it, and no other.
-        let hook_alone = by_goes().messaged("a", "nowhere").step("a", 9, "a3").model_call("ca3", "a", "a3");
-        assert_eq!(served_by(&hook_alone, "ca3"), stopped(Stop::ToolCallNotSeen, "a"));
-        assert_eq!(served_by(&hook_alone, "ca"), by_form("e1", vec![agent("a")]));
+    fn what_a_later_go_started_stops_at_that_go() {
+        // `b` was started in the first go of `a`, and `c` in the later one.
+        assert_eq!(served_by(&by_goes(), "cb"), by_form("e1", vec![agent("b"), agent("a")]));
+        let records = by_goes().asked_on("start_c", "a", "a2").seems("c", "start_c");
+        let records = records.step("c", 0, "c1").model_call("cc", "c", "c1");
+        assert_eq!(served_by(&records, "cc"), stopped(Stop::NotOffered, "a"));
+        assert_eq!(line(&records, "cc"), [agent("c"), agent("a")]);
+    }
+
+    /// A client can number its steps from another number: steps that are there, and none of them the
+    /// first one, tell of no go that it was the first.
+    #[test]
+    fn no_go_is_taken_for_the_first_by_the_steps_that_are_there() {
+        let records = Records::new().step("s", 0, "e1").asked_on("start_a", "s", "e1").seems("a", "start_a");
+        let records = records.step("a", 1, "a1").step("a", 2, "a2");
+        let records = records.model_call("ca", "a", "a1").model_call("ca2", "a", "a2");
+        for call in ["ca", "ca2"] {
+            assert_eq!(served_by(&records, call), stopped(Stop::AnswerNotSeen, "a"));
+        }
     }
 
     /// A hook names the session of all of it for the subagent, and the event of the tool call that
@@ -1264,22 +1232,18 @@ mod tests {
         let mut other = Strand::named(StrandId::known("other"));
         other.is_of(SessionId::known("q"));
         other.is_known_as(SessionId::known("b"));
-        other.has_step(0, TurnId::known("b1"));
+        other.has_step(StepNumber::First, TurnId::known("b1"));
         records.strands.push(other);
         assert_eq!(served_by(&records, "cb"), by_form("e1", vec![agent("b")]));
         assert_eq!(served_by(&records, "ca"), stopped(Stop::StartNotSeen, "b"));
     }
 
     #[test]
-    fn subagents_that_write_to_one_another_end() {
-        let start = |records: Records, agent, by, own| {
-            records.asked_on(by, "s", "e1").seems(agent, by).step(own, 0, "go0")
-        };
-        let both = start(Records::new().step("s", 0, "e1"), "a", "start_a", "a");
-        let both = start(both, "b", "start_b", "b");
-        let both = both.asked_on("to_b", "a", "go0").messaged("b", "to_b").asked_on("to_a", "b", "go0").messaged("a", "to_a");
-        let both = both.step("a", 3, "a2").model_call("ca", "a", "a2");
-        assert_eq!(served_by(&both, "ca"), by_form("e1", vec![agent("a")]));
+    fn subagents_that_started_one_another_by_their_goes_end() {
+        let records = Records::new().step("a", 0, "a1").step("b", 0, "b1").model_call("ca", "a", "a1");
+        let records = records.asked_on("start_a", "b", "b1").seems("a", "start_a");
+        let records = records.asked_on("start_b", "a", "a1").seems("b", "start_b");
+        assert_eq!(served_by(&records, "ca"), stopped(Stop::Loops, "a"));
     }
 
     /// The subagent that made the call is as sure as its call; one above it no surer than the step up.

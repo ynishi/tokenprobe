@@ -38,6 +38,7 @@ use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{
     AskedOn, Call, Client, OnStrand, Path, Run, Source, Statement, Tokens, Unasked, Unread,
 };
+use tokenprobe_core::domain::seen::StepNumber;
 use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::words::{
     CallId, ClientName, Model, Moment, ProviderName, SessionId, StrandId, ToolCallId, ToolName,
@@ -172,7 +173,10 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Decoded {
                 let strand = gathered.strand(strand);
                 strand.is_of(root);
                 match step {
-                    Some((number, go)) => strand.has_step(number, go),
+                    // The client counts the steps of a conversation from zero.
+                    Some((number, go)) => {
+                        strand.has_step(StepNumber::counted_from_zero(number), go)
+                    }
                     None => heard.unused.ways += 1,
                 }
             }
@@ -189,7 +193,7 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Decoded {
                 heard.unused.ways += u64::from(unused_name);
                 let strand = gathered.strand(on.strand.clone());
                 strand.is_of(root);
-                strand.has_step(step, on.turn.clone());
+                strand.has_step(StepNumber::counted_from_zero(step), on.turn.clone());
                 let client = ClientName::new(CLIENT).ok();
                 let told = gathered.unasked.asked_on(tool_call, AskedOn { on, client });
                 told.known_as(token);
@@ -521,7 +525,8 @@ mod tests {
         ];
         let told = heard(vec![record(&step), record(&tool)]);
         assert_eq!(told.unused.ways, 0);
-        let numbers: Vec<u64> = told.told.strands[0].every_step().keys().copied().collect();
+        let steps = told.told.strands[0].every_step().keys();
+        let numbers: Vec<u64> = steps.map(|step| step.number()).collect();
         assert_eq!(numbers, [0, 3]);
 
         // One that does not say the number or the go names its session all the same, and is counted.

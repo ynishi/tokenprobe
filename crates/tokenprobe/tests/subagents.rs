@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
+use tokenprobe::adapters::Agent;
 use tokenprobe_core::app::intake;
 use tokenprobe_core::domain::words::{AgentId, AgentKey, PromptId, SessionId};
 
@@ -714,6 +715,88 @@ fn a_turn_that_a_notice_begins_continues_a_prompt_of_another_session() {
         "strength": "estimate",
     });
     assert_eq!(shelf.row("req_elsewhere")["serves"], serves);
+}
+
+/// A session with what [`records`] has nothing of: a skill a tool call loaded, the branch and the
+/// worktree of a directory, tokens written to the cache by how long they are kept, a file a tool
+/// call worked on and the commit it made.
+fn records_of_the_rest() -> (String, String) {
+    const OTHER: &str = "c9000000-0000-4000-8000-0000000000c0";
+    let prompt = "c9000000-0000-4000-8000-0000000000b4";
+    let result = |tool_call: &str| {
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tool_call, "content": "placeholder"}]})
+    };
+    let asked = line(41, None, None, json!({"promptId": prompt}));
+    let load = Some(("toolu_load", "Skill", json!({"skill": "draft"})));
+    let load = response(42, "req_loads", None, load);
+    let loaded = json!({"promptId": prompt, "message": result("toolu_load")});
+    let loaded = line(43, Some(42), None, loaded);
+    let file = json!({"file_path": "/srv/demo/.worktrees/login/a.rs"});
+    let mut work = response(44, "req_works", None, Some(("toolu_work", "Bash", file)));
+    work["attributionSkill"] = json!("draft");
+    work["gitBranch"] = json!("feat/login");
+    work["cwd"] = json!("/srv/demo/.worktrees/login");
+    work["message"]["usage"]["cache_creation"] =
+        json!({"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 3});
+    let commit = json!({"commit": {"sha": "a1b2c3d", "kind": "committed"}});
+    let committed = json!({
+        "toolUseResult": {"gitOperation": commit},
+        "message": result("toolu_work"),
+    });
+    let committed = line(45, Some(44), None, committed);
+    let text = [asked, load, loaded, work, committed]
+        .into_iter()
+        .map(|mut line| {
+            line["sessionId"] = json!(OTHER);
+            format!("{line}\n")
+        })
+        .collect();
+    (format!("{OTHER}.jsonl"), text)
+}
+
+/// Its records give all but what its events alone say: the purpose of a call and its cost.
+#[test]
+fn what_claude_code_offers_is_what_its_rows_show() {
+    let mut records = records(AGENT);
+    let text = "<task-notification>\n<tool-use-id>toolu_1</tool-use-id>\n</task-notification>";
+    let notice = json!({
+        "promptId": "c9000000-0000-4000-8000-0000000000b3",
+        "origin": {"kind": "task-notification"},
+        "message": {"role": "user", "content": text},
+    });
+    let notice = line(5, Some(4), None, notice);
+    let after = response(6, "req_main_noticed", None, None);
+    records[0].1 += &format!("{notice}\n{after}\n");
+    records.push(records_of_the_rest());
+    let shelf = Shelf::of("offers", &records);
+
+    // A repository has a name where the import gives it one.
+    let dir = shelf.ledger.parent().unwrap();
+    let repos = dir.join("repos.json");
+    let named = json!([{"repo": "acme/demo", "path": "/srv/demo"}]);
+    std::fs::write(&repos, named.to_string()).unwrap();
+    let below = dir.join("records");
+    let (below, repos) = (below.to_str().unwrap(), repos.to_str().unwrap());
+    shelf.ok(&["import", below, "--repos", repos]);
+
+    let event = include_str!("fixtures/claude_code_events/calls.json");
+    let parts = tokenprobe::adapters::decode_logs(
+        event.as_bytes(),
+        tokenprobe_core::domain::words::Moment::at(1),
+    );
+    let store = common::store(&shelf.ledger);
+    for (_, decoded) in parts {
+        intake::take(decoded.told, &mut store.calls(), &mut store.subagents()).unwrap();
+    }
+
+    let rows: Vec<Value> = shelf
+        .ok(&["rows"])
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &Value| line["row"].is_string())
+        .collect();
+    common::offers_hold(Agent::ClaudeCode, &rows);
 }
 
 #[test]

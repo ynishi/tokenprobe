@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 use tokenprobe_core::domain::evidence::KnownBy;
+use tokenprobe_core::domain::offer::{Offer, Offers};
 use tokenprobe_core::domain::words::Purpose;
 
 use crate::adapters::shared::request::Requested;
@@ -14,6 +15,32 @@ pub const PROVIDER: &str = "anthropic";
 
 /// The name its rows are written with. Its calls are kept with no client.
 pub const CLIENT: &str = "claude_code";
+
+/// What Claude Code offers of the things a row can tell. One that is set up by the user, such as by
+/// the hooks, is offered.
+pub const OFFERS: Offers = Offers {
+    model: Offer::Offered,
+    at: Offer::Offered,
+    purpose: Offer::Offered,
+    reported_cost: Offer::Offered,
+    cache_lifetime: Offer::Offered,
+    skill: Offer::Offered,
+    skill_loader: Offer::Offered,
+    branch: Offer::Offered,
+    worktree: Offer::Offered,
+    repo: Offer::Offered,
+    prompt: Offer::Offered,
+    prompt_of_subagent: Offer::Offered,
+    agent_name: Offer::Offered,
+    started_by: Offer::Offered,
+    later_instruction: Offer::Offered,
+    continued: Offer::Offered,
+    tool: Offer::Offered,
+    asked_by: Offer::Offered,
+    worked_on: Offer::Offered,
+    made: Offer::Offered,
+    made_how: Offer::Offered,
+};
 
 /// The member of `_meta` Claude Code puts the id of the tool call in.
 pub const TOOL_CALL: &str = "claudecode/toolUseId";

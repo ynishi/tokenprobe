@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::call::{Call, Named, WorkPlace};
 use super::evidence::Strength;
+use super::offer::Offering;
 use super::route::{served_in, Served};
 use super::scope::{Scope, Settled, WhoAsked};
 use super::seen::{Say, Stand, Stood};
@@ -200,7 +201,7 @@ pub struct Aims {
 
 impl Aims {
     /// Of the calls of the scope, each with the prompt it served.
-    pub fn of(scope: &Scope, served: &BTreeMap<CallId, Served>) -> Aims
+    pub fn of(scope: &Scope, offering: &Offering, served: &BTreeMap<CallId, Served>) -> Aims
         ensures result.prompts.len() <= served.len() + scope.tool_calls().count()
     {
         let mut aims = Aims::default();
@@ -215,7 +216,7 @@ impl Aims {
                 WhoAsked::Run(asked) => {
                     let places = scope.worked_on_by(tool_call);
                     // The way is asked for only where there is something to add.
-                    let served = (!places.is_empty()).then(|| served_in(scope, asked));
+                    let served = (!places.is_empty()).then(|| served_in(scope, offering, asked));
                     if let Some(prompt) = served.as_ref().and_then(Served::prompt) {
                         aims.prompts.entry(prompt.clone()).or_default().extend(places);
                     }
@@ -328,8 +329,9 @@ pub(super) fn told(aim: &Aim) -> (&'static str, Vec<Words<'_>>) {
 fn aim_of_c(records: &Records) -> Option<Aim> {
     let scope = records.scope();
     let settled = scope.call(&CallId::known("c"))?;
-    let served = served(&scope, &settled.whole);
-    Some(Aims::of(&scope, &BTreeMap::new()).of_call(settled, &served))
+    let offering = Offering::of_tests();
+    let served = served(&scope, &offering, &settled.whole);
+    Some(Aims::of(&scope, &offering, &BTreeMap::new()).of_call(settled, &served))
 }
 
 #[cfg(test)]
@@ -431,10 +433,10 @@ mod tests {
     struct Worked { calls: BTreeMap<String, Aim>, tool_calls: BTreeMap<String, Aim> }
 
     fn all(records: &Records) -> Worked {
-        let scope = records.scope();
-        let served: BTreeMap<CallId, Served> =
-            scope.calls().map(|settled| (settled.whole.id.clone(), served(&scope, &settled.whole))).collect();
-        let aims = Aims::of(&scope, &served);
+        let (scope, offering) = (records.scope(), Offering::of_tests());
+        let way = |settled: &Settled| (settled.whole.id.clone(), served(&scope, &offering, &settled.whole));
+        let served: BTreeMap<CallId, Served> = scope.calls().map(way).collect();
+        let aims = Aims::of(&scope, &offering, &served);
         let calls = scope.calls().map(|settled| {
             let id = &settled.whole.id;
             (id.to_string(), aims.of_call(settled, &served[id]))
@@ -682,6 +684,20 @@ mod tests {
         assert!(tags(&two.calls["asks"]).is_empty());
     }
 
+    /// The work of a later go does not go by the prompt: no id says which one it served, so what its
+    /// tool calls worked on is no candidate of that prompt either.
+    #[test]
+    fn the_work_of_a_later_go_is_not_told_by_a_prompt_and_tells_of_none() {
+        let at = |name| move |told: &mut ToolUse| told.worked_on(WorkPlace::of(HERE.map(RepoName::known), Some(WorktreeName::known(name))).unwrap());
+        let records = Records::new().step("s", 0, "e1").model_call("m", "s", "e1").asked_on("start", "s", "e1").seems("a", "start");
+        let records = records.worked("m", "edit", WorkPlace::of(HERE.map(RepoName::known), Some(WorktreeName::known("w"))).unwrap());
+        let records = records.step("a", 0, "a1").model_call("first", "a", "a1").step("a", 5, "a2").model_call("later", "a", "a2");
+        let records = records.asked_within("t", Some("a"), "a2", at("x"));
+        let made = all(&records);
+        assert_eq!(told(&made.calls["first"]), ("prompt", vec![(HERE, Some("w"))]));
+        assert_eq!(made.calls["later"], Aim::Untold);
+    }
+
     /// The call `c`, and the tool calls its run asked for, by no call that is known, seen where these
     /// say. One that says none was seen by no hook.
     fn within(seen: &[(&'static str, Option<&'static str>)]) -> Records {
@@ -720,8 +736,9 @@ mod tests {
             site.worktree.map(|name| name.to_string()),
             site.repo.map(|name| name.to_string()),
         ];
-        let served = served(&scope, &settled.whole);
-        let aim = Aims::of(&scope, &BTreeMap::new()).of_call(settled, &served);
+        let offering = Offering::of_tests();
+        let served = served(&scope, &offering, &settled.whole);
+        let aim = Aims::of(&scope, &offering, &BTreeMap::new()).of_call(settled, &served);
         (row.map(Option::unwrap_or_default), tags(&aim))
     }
 

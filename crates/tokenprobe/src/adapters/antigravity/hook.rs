@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tokenprobe_core::domain::evidence::KnownBy;
-use tokenprobe_core::domain::seen::Look;
+use tokenprobe_core::domain::seen::{Look, StepNumber};
 use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{AgentId, AgentKey, SessionId, ToolCallId};
 
@@ -229,7 +229,8 @@ impl Sent {
                 let own = SessionId::new(&place.own).map_err(|_| NotAnInput)?;
                 let look = Look::Called {
                     own,
-                    step: place.step,
+                    // The client counts the steps of a conversation from zero.
+                    step: StepNumber::counted_from_zero(place.step),
                     within: None,
                 };
                 Ok(Seen::Place {
@@ -570,7 +571,7 @@ mod tests {
         assert_eq!((session.as_str(), directory.as_str()), (ROOT, "/srv/demo"));
         let looked = Look::Called {
             own: session.clone(),
-            step: 0,
+            step: StepNumber::First,
             within: None,
         };
         assert_eq!(look, looked);

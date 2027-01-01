@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798812444987,
+  "expires": null,
+  "frame": [
+    {
+      "address": "4524daaae55655c8cfcff75cd909bcccf05f7b12",
+      "hash": "sha256:2f10f84813fe21d348c867bb01a38b562aa066747ea1f57f122b985a6c621603",
+      "key": {
+        "book": "adr",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "ADR",
+          "tail": {
+            "kind": "number",
+            "value": "191"
+          }
+        }
+      },
+      "link": "decided_by",
+      "target": "01a2d165-07ff-767c-922e-f36966d2842c"
+    }
+  ],
+  "id": "01a2d193-aa26-72e0-9e71-a04350c5698d",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #272. The maintainer agreed on 2027-01-01 that an adapter says what its agent does not offer, and that which prompt a later instruction of a subagent of the Antigravity CLI served is no longer worked out from the number of messages, having seen what is lost by it. Reviewed by an agent that did not write it, and its findings put right",
+  "revision": "4cbb7f6718c78b111bba9fee4985c592bb6f871a",
+  "seen": "sha256:d5109049c3f06d9b53644f0a5502618363ab3f55b1998b143db1e552abd8c610",
+  "seen_address": "a46f7005aaec47574f5361dfbcf625c9cac68634",
+  "subject": "01a2d165-13aa-74aa-83bb-6251ac2ff739",
+  "v": 1,
+  "verb": "approve"
+}

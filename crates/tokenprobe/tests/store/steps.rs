@@ -1,10 +1,11 @@
 //! A client that names the goes of a run by the steps of a strand, and tells of places before its
 //! model calls and of what seems to have started a subagent: from the facts of the ledger to the rows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::common::*;
 use rusqlite::Connection;
+use tokenprobe::adapters::Agent;
 use tokenprobe::store::{Position, Store};
 use tokenprobe_core::app::intake::{self, Told};
 use tokenprobe_core::app::label::{self, Wanted};
@@ -12,14 +13,15 @@ use tokenprobe_core::app::rows;
 use tokenprobe_core::domain::call::{AskedOn, Call, Client, OnStrand, Statement, Unasked};
 use tokenprobe_core::domain::evidence::{KnownBy, Strength, Warrant};
 use tokenprobe_core::domain::label::Subject;
+use tokenprobe_core::domain::offer::{Lack, Offering, Thing};
 use tokenprobe_core::domain::route::{Served, Stop, Way};
 use tokenprobe_core::domain::row::{CallRow, Desk, Row, Unwritten};
-use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand};
+use tokenprobe_core::domain::seen::{Look, Say, Sighting, Stand, StepNumber};
 use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::subagent::Subagent;
 use tokenprobe_core::domain::words::{BranchName, ClientName, Moment, StrandId, TurnId};
 use tokenprobe_core::ports::{
-    CallRepository, Clock, End, Ids, OutputFailed, RowOutput, SubagentRepository, Unended,
+    Agents, CallRepository, Clock, End, Ids, OutputFailed, RowOutput, SubagentRepository, Unended,
 };
 
 fn turn(id: &str) -> TurnId {
@@ -28,6 +30,16 @@ fn turn(id: &str) -> TurnId {
 
 fn client() -> ClientName {
     ClientName::new("other").unwrap()
+}
+
+/// That client offers what the Antigravity CLI does.
+struct Declared;
+
+impl Agents for Declared {
+    fn offering(&self) -> Offering {
+        let offers = Agent::Antigravity.offers();
+        Offering::new(BTreeMap::from([(Some(client()), offers)]))
+    }
 }
 
 /// The response of a model call of a conversation, in a go of it.
@@ -54,7 +66,7 @@ fn strand(own: &str, steps: &[(u64, &str)]) -> Strand {
     strand.is_of(session("q"));
     strand.is_known_as(session(own));
     for (step, go) in steps {
-        strand.has_step(*step, turn(go));
+        strand.has_step(StepNumber::counted_from_zero(*step), turn(go));
     }
     strand
 }
@@ -80,7 +92,7 @@ fn called(own: &str, step: u64, branch: &str) -> Sighting {
         session: session("q"),
         look: Look::Called {
             own: session(own),
-            step,
+            step: StepNumber::counted_from_zero(step),
             within: None,
         },
         stand: Stand {
@@ -149,6 +161,7 @@ impl RowOutput for Collected {
 fn written(store: &Store) -> Vec<Row> {
     let mut out = Collected::default();
     rows::write(
+        &Declared,
         &store.calls(),
         &store.charts(),
         &store.groups(),
@@ -186,13 +199,10 @@ fn the_rows_have_the_places_the_start_and_the_prompt_of_what_is_told_by_steps() 
         branches,
         ["one", "two", "three", "three"].map(|name| Some(name.to_string()))
     );
+    assert_first_and_later_go(&rows);
     for id in ["ca", "ca2"] {
-        let row = row_of(&rows, id);
-        let Served::Prompt { id, way, .. } = &row.served else {
-            panic!("{:?}", row.served)
-        };
-        assert_eq!((id, *way), (&prompt("e1"), Way::Form));
-        assert_eq!(row.started_by, Some((tool("start"), Strength::Estimate)));
+        let started_by = &row_of(&rows, id).started_by;
+        assert_eq!(*started_by, Some((tool("start"), Strength::Estimate)));
     }
 
     // The session writes to it again in `e2`, and no go begins.
@@ -206,13 +216,25 @@ fn the_rows_have_the_places_the_start_and_the_prompt_of_what_is_told_by_steps() 
         ..Told::default()
     };
     take_in(&store, more);
-    let rows = written(&store);
-    for id in ["ca", "ca2"] {
-        let Served::Stopped { why, .. } = &row_of(&rows, id).served else {
-            panic!("{:?}", row_of(&rows, id).served)
-        };
-        assert_eq!(*why, Stop::SeveralPrompts);
-    }
+    assert_first_and_later_go(&written(&store));
+}
+
+/// The first go serves the prompt the subagent was started in, and of the later one which prompt it
+/// served is not offered, whatever was sent to it.
+fn assert_first_and_later_go(rows: &[Row]) {
+    let first = row_of(rows, "ca");
+    let Served::Prompt { id, way, .. } = &first.served else {
+        panic!("{:?}", first.served)
+    };
+    assert_eq!((id, *way), (&prompt("e1"), Way::Form));
+    assert_eq!(first.lacks.get(&Thing::LaterInstruction), None);
+    let later = row_of(rows, "ca2");
+    let Served::Stopped { why, .. } = &later.served else {
+        panic!("{:?}", later.served)
+    };
+    assert_eq!(*why, Stop::NotOffered);
+    let lack = later.lacks.get(&Thing::LaterInstruction);
+    assert_eq!(lack, Some(&Lack::NoId));
 }
 
 #[test]
