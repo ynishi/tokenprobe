@@ -249,7 +249,8 @@ trusted them there with `/hooks`, and asks again when one of them changes.
 Without them the rows come with the next start of `listen`, or by an import, and
 have no branch.
 
-An older tokenprobe on the same ledger does not show the rows of Codex.
+An older tokenprobe on the same ledger does not show the rows of Codex, nor those
+of the Antigravity CLI.
 
 ## Antigravity CLI
 
@@ -264,8 +265,8 @@ how to undo it. Keep `tokenprobe listen` running: what is sent while it does not
 run is lost, and nothing tells you so.
 
 A row is written for each response, with its tokens, model, session and run. A
-label the agent gives is an estimate. It covers what the agent does until it ends
-its turn.
+label the agent gives its own work is an estimate, and covers what it does until
+it ends its turn. One it gives a subagent it names is a record.
 
 With the hooks, a row also has the branch, worktree and repository of where its
 response was made. The agent is told to label at the start of each turn, and so

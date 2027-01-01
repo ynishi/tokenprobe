@@ -8,13 +8,16 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
 ### Added
 
 - The events of the Antigravity CLI are received by `listen`: its calls with their tokens,
   models, sessions and subagents, and its tool calls. What it sends while `listen` does not
   run is lost. A row whose run cannot be told yet says so, and why.
-- The tool `label` takes a label from the Antigravity CLI, as an estimate. It covers what
-  the agent does until it ends its turn.
+- The tool `label` takes a label from the Antigravity CLI. It covers what the agent does
+  until it ends its turn. One the agent gives its own work is an estimate, and one it gives
+  a subagent it names is a record.
 - `tokenprobe setup --for antigravity` writes what to set in it, and changes nothing. With
   the two hooks it writes, a row has the branch, worktree and repository of where its response
   was made, the agent is told to label at the start of each turn, and so is a subagent that
@@ -22,13 +25,13 @@ and this project adheres to
   estimate. A run of which a hook was lost has no place on its rows.
 - A row of such a subagent says which tool call started it in `run.started_by`, with
   `run.started_by_strength`. What it does first serves the prompt it was started in, as an
-  estimate, and `serves.way` says `form`; it says `start_not_seen` while what started it was
-  not seen. Which prompt a later instruction to it served is not offered: those rows say
-  `not_offered` in `serves.stopped`, take no label of a prompt, and their `work` does not
-  rest on a prompt. A label of the subagent covers all it does.
+  estimate, and `serves.way` says `form`. While what started it was not seen,
+  `serves.stopped` says `start_not_seen`. Which prompt a later instruction to it served is
+  not offered: those rows say `not_offered` in `serves.stopped`, take no label of a prompt,
+  and their `work` does not rest on a prompt. A label of the subagent covers all it does.
 - The rows of Codex and of the Antigravity CLI name in `not_offered` what their agent does
   not offer and the row has no value for, with why: `not_told`, `no_id` or `not_read`. The
-  rows of Claude Code are what they were.
+  rows of Claude Code have no `not_offered`.
 - The session records of Codex are read: its calls with their tokens, models, sessions,
   subagents and tool calls, and the worktree and repository they were made in. After the
   update the next start of `listen` takes in those that changed since it began to follow
@@ -38,7 +41,8 @@ and this project adheres to
 - The rows have `client`, the program that made the call, on the rows of Claude Code too.
 - The tool `label` takes a label from Codex, when `tokenprobe mcp` is registered as an MCP
   server there.
-- An older tokenprobe on the same ledger does not show the rows of Codex.
+- An older tokenprobe on the same ledger does not show the rows of Codex and of the
+  Antigravity CLI.
 - `tokenprobe setup --for codex` writes what to set in Codex, and changes nothing. With its
   hooks set and trusted there, its agent is told to label each message and each subagent, its
   calls have their branch, and the rows come while a session is at work. `setup install` is
@@ -46,9 +50,15 @@ and this project adheres to
 
 ### Changed
 
+- Claude Code needs no new setup after an update from 0.5.0.
+- Every span of `tokenprobe spans` has `tokenprobe.client`, and `gen_ai.provider.name` is
+  that of its call and no longer always `anthropic`. `tokenprobe.run` can be `untold`.
 - When a client hands the label tool an id of the tool call that is no text, the answer says so. It
   said that the client sent none.
 - `listen` counts the `hooks that could not be read`, which it called hooks of a place.
+- `tokenprobe-core`: a label is given with what it rests on, `Warrant`, and no longer with a
+  `Strength`, which follows from it. `rows::write` asks the new port `Agents` what each
+  agent offers, and the ports of the calls hold more than before.
 
 ## [0.5.0] - 2026-12-31
 
@@ -412,7 +422,8 @@ its evidence.
 - `tokenprobe-core`: the domain, use cases and adapters behind the command, as
   a library; `tokenprobe` with `default-features = false` re-exports it.
 
-[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ynishi/tokenprobe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ynishi/tokenprobe/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ynishi/tokenprobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ynishi/tokenprobe/compare/v0.3.0...v0.4.0
