@@ -31,7 +31,7 @@ use super::placement::Placement;
 use super::tied::{Tied, tied};
 use super::walk::{LineShape, Link, Start, line_id};
 use crate::adapters::claude_code::facts::count;
-use crate::adapters::claude_code::time::parse_time;
+use crate::adapters::shared::time::parse_time;
 use crate::adapters::wire::json::{Member, Obj, opens_an_object};
 use crate::adapters::wire::otlp::no_word;
 

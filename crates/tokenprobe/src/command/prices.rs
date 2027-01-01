@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::adapters::claude_code::time::{parse_time, time_text};
+use crate::adapters::shared::time::{parse_time, time_text};
 use crate::store::Store;
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};

@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokenprobe::adapters::claude_code::record::{SourceError, list};
-use tokenprobe::adapters::claude_code::repos::Repos;
-use tokenprobe::adapters::{Read, Recorded, UnreadBefore};
+use tokenprobe::adapters::Recorded;
+use tokenprobe::adapters::record_files as list;
+use tokenprobe::adapters::shared::read::{Read, SourceError};
+use tokenprobe::adapters::shared::repos::Repos;
+use tokenprobe::adapters::shared::unread::UnreadBefore;
 use tokenprobe::records::read_file;
 use tokenprobe_core::domain::call::{Answers, Call, How, Run, Unread};
 use tokenprobe_core::domain::evidence::Strength;
@@ -179,6 +181,13 @@ fn read_lines(name: &str, meta: Option<&str>, lines: &[String]) -> Read {
 }
 
 // ---- what is told --------------------------------------------------------
+
+/// So an import of records of Claude Code alone says no count of another agent, not even as none.
+#[test]
+fn a_record_of_claude_code_counts_nothing_beyond_the_common_counts() {
+    let read = read_lines("nothing_beyond", None, &[said("u1", None, "r1")]);
+    assert_eq!(read.beside.each().count(), 0);
+}
 
 /// The calls a response was read of, by their ids.
 fn calls(read: &Read) -> BTreeMap<&str, &Call> {

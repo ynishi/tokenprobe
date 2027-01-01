@@ -11,8 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokenprobe::adapters::Recorded;
 use tokenprobe::adapters::codex::hook::LIMIT;
-use tokenprobe::adapters::{Recorded, Repos, UnreadBefore};
+use tokenprobe::adapters::shared::repos::Repos;
+use tokenprobe::adapters::shared::unread::UnreadBefore;
 use tokenprobe::records::{Following, ReadOn, Records, read_file};
 use tokenprobe_core::domain::words::{Moment, SessionId, ToolCallId};
 use tokenprobe_core::ports::LabelRepository;

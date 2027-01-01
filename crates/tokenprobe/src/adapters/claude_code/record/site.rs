@@ -10,7 +10,7 @@
 //! ```
 //!
 //! The directory of a hook that is sent to `listen` gives its names by the same two rules, of the
-//! worktree and of the repository ([`crate::adapters::claude_code::stand`]).
+//! worktree and of the repository ([`crate::adapters::shared::place`]).
 //!
 //! Of a directory and of an input the names of worktrees and the names the user gave the
 //! repositories alone are handed on, and no path and no command goes further than this module. A
@@ -49,14 +49,10 @@ use tokenprobe_core::domain::call::{Site, WorkPlace};
 use tokenprobe_core::domain::words::{BranchName, RepoName, WorktreeName};
 
 use crate::adapters::claude_code::facts::count;
-use crate::adapters::claude_code::repos::{Dir, Repos, is_separator};
+use crate::adapters::shared::place::{WORKTREES, repo_of, worktree_in};
+use crate::adapters::shared::repos::{Dir, Repos, is_separator};
 use crate::adapters::wire::json::{Member, unbuffered};
 
-/// The word the directories that hold worktrees have in their names.
-const WORKTREES: &str = "worktrees";
-/// The directories worktrees are kept in: the one Claude Code makes them in, and the hidden one
-/// that is a habit.
-const HOLD_WORKTREES: [&str; 2] = [WORKTREES, ".worktrees"];
 /// What opens and closes a quoted text of a command.
 const QUOTES: [char; 3] = ['"', '\'', '`'];
 
@@ -531,34 +527,9 @@ fn branch_of(git_branch: &Member<String>) -> Option<&str> {
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
-/// The repository a directory is in: that of the worktree, when it is in one.
-pub(crate) fn repo_of<'a>(cwd: &str, repos: &'a Repos) -> Option<&'a RepoName> {
-    let dir = match worktree_in(cwd) {
-        Some((_, end)) => cwd.get(..end)?,
-        None => cwd,
-    };
-    repos.holding(&Dir::absolute(dir)?)
-}
-
 /// The name of the worktree the directory of a line is in.
 fn worktree_of(cwd: &Member<String>) -> Option<&str> {
     worktree_in(cwd.value()?).map(|(name, _)| name)
-}
-
-/// The name of the innermost worktree a directory is in, and where the name ends.
-pub(crate) fn worktree_in(cwd: &str) -> Option<(&str, usize)> {
-    let mut last = None;
-    let mut before = "";
-    let mut from = 0;
-    for part in cwd.split(is_separator) {
-        let end = from + part.len();
-        if HOLD_WORKTREES.contains(&before) && !part.is_empty() {
-            last = Some((part, end));
-        }
-        before = part;
-        from = end + 1;
-    }
-    last
 }
 
 #[cfg(test)]

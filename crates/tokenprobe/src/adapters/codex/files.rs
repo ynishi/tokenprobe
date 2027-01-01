@@ -15,7 +15,7 @@
 //!   which is a time and ids and nothing else, so it is the same after the file was moved.
 //! - No path is in a reason that is given here.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader};
@@ -26,6 +26,7 @@ use tokenprobe_core::domain::words::{AgentId, Moment, SessionId};
 
 use super::record::{self, First};
 use super::run::run_of;
+use crate::adapters::shared::found::{Follow, Looked, Record, RecordName};
 
 /// The directories of the records, in that of Codex.
 const DIRECTORIES: [&str; 2] = ["sessions", "archived_sessions"];
@@ -50,75 +51,34 @@ pub fn directory() -> Result<PathBuf, NoDirectory> {
     Ok(home.ok_or(NoDirectory)?.join(".codex"))
 }
 
-/// The name of a record without its directory and its ending: a time and ids, and nothing else.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RecordName(String);
-
-impl RecordName {
-    /// The name of a file of this name, when it is that of a record.
-    fn of(file: &str) -> Option<RecordName> {
-        let name = file.strip_suffix(ENDING)?;
-        let rest = name.strip_prefix(PREFIX)?;
-        let (first, second) = match rest.split_once('_') {
-            Some((first, second)) => (first, Some(second)),
-            None => (rest, None),
-        };
-        if second.is_some_and(|id| !is_uuid(id)) {
-            return None;
-        }
-        let at = first.len().checked_sub(UUID_LENGTH)?;
-        let (time, thread) = (first.get(..at)?, first.get(at..)?);
-        let time = time.strip_suffix('-')?;
-        let is_time = !time.is_empty()
-            && time
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '-' || c == 'T');
-        (is_time && is_uuid(thread)).then(|| RecordName(name.to_owned()))
+/// The name of the record a file of this name is, when it is one: a time and ids, and nothing else.
+fn record_name(file: &str) -> Option<RecordName> {
+    let name = file.strip_suffix(ENDING)?;
+    let rest = name.strip_prefix(PREFIX)?;
+    let (first, second) = match rest.split_once('_') {
+        Some((first, second)) => (first, Some(second)),
+        None => (rest, None),
+    };
+    if second.is_some_and(|id| !is_uuid(id)) {
+        return None;
     }
-
-    /// The text of it.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+    let at = first.len().checked_sub(UUID_LENGTH)?;
+    let (time, thread) = (first.get(..at)?, first.get(at..)?);
+    let time = time.strip_suffix('-')?;
+    let is_time = !time.is_empty()
+        && time
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '-' || c == 'T');
+    RecordName::new(name).filter(|_| is_time && is_uuid(thread))
 }
 
 /// Whether a file of this name is that of a record.
 pub fn is_record_name(file: &str) -> bool {
-    RecordName::of(file).is_some()
+    record_name(file).is_some()
 }
 
 fn is_uuid(text: &str) -> bool {
     text.len() == UUID_LENGTH && uuid::Uuid::try_parse(text).is_ok()
-}
-
-/// A record that is there. It holds a path, so it is not written anywhere.
-pub struct Record {
-    /// The session.
-    pub session: SessionId,
-    /// The subagent; none for the session itself.
-    pub agent: Option<AgentId>,
-    /// The name it is known by.
-    pub name: RecordName,
-    /// Its size, in bytes.
-    pub size: u64,
-    /// When it was written last.
-    pub modified: Moment,
-    /// Where it is.
-    pub path: PathBuf,
-}
-
-/// What was found, and why the rest could not be looked at.
-#[derive(Default)]
-pub struct Looked {
-    /// The records, in the order of whose they are.
-    pub found: Vec<Record>,
-    /// Why a directory or a record could not be looked at.
-    pub refused: Vec<String>,
-    /// How many records of subagents a session has whose thread has an id that cannot be used.
-    pub unusable: BTreeMap<SessionId, u64>,
-    /// The files named as records whose first line does not say whose they are, of no session that is
-    /// known.
-    pub without_owner: BTreeSet<RecordName>,
 }
 
 /// Whose a file is.
@@ -223,7 +183,7 @@ impl Files {
                 let record = Record {
                     session,
                     agent,
-                    name: name.clone(),
+                    follow: Follow::File(name.clone()),
                     size: attributes.len(),
                     modified,
                     path,
@@ -231,10 +191,12 @@ impl Files {
                 found.insert(name, record);
             }
         }
+        // They come by their names, which a sort that moves no equal ones keeps among those of one
+        // run.
         looked.found = found.into_values().collect();
-        looked.found.sort_by(|one, two| {
-            (&one.session, &one.agent, &one.name).cmp(&(&two.session, &two.agent, &two.name))
-        });
+        looked
+            .found
+            .sort_by(|one, two| (&one.session, &one.agent).cmp(&(&two.session, &two.agent)));
         looked
     }
 
@@ -288,7 +250,7 @@ fn list(dir: &Path, files: &mut Vec<(RecordName, PathBuf)>, refused: &mut Vec<St
         if kind.is_dir() {
             list(&path, files, refused);
         } else if kind.is_file()
-            && let Some(name) = name.to_str().and_then(RecordName::of)
+            && let Some(name) = name.to_str().and_then(record_name)
         {
             files.push((name, path));
         }
@@ -317,7 +279,7 @@ mod tests {
         let plain = format!("rollout-2030-01-02T03-04-05-{ID}.jsonl");
         let again = format!("rollout-2030-01-02T03-04-05-{ID}_{OTHER}.jsonl");
         for name in [plain.as_str(), again.as_str()] {
-            let found = RecordName::of(name).expect("a record");
+            let found = record_name(name).expect("a record");
             assert_eq!(format!("{}.jsonl", found.as_str()), name);
         }
         for name in [
@@ -328,7 +290,7 @@ mod tests {
             format!("note-2030-{ID}.jsonl"),
             "rollout-.jsonl".to_owned(),
         ] {
-            assert_eq!(RecordName::of(&name), None, "{name}");
+            assert_eq!(record_name(&name), None, "{name}");
         }
     }
 }

@@ -1,13 +1,17 @@
 //! What each part may know: the words of a provider are in its adapter alone, the rest of the
 //! program names a module of an adapter where it is listed and nowhere else, the store and each
-//! adapter name the core and themselves, an adapter also what the adapters share, and the crates
-//! depend on one another in one direction.
+//! adapter name the core and themselves, an adapter also what the adapters share and what reads the
+//! forms of the wire, these two name neither each other nor an agent, the list of the agents hands
+//! on nothing of an adapter, and the crates depend on one another in one direction.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokenprobe::adapters::Hooked;
+use tokenprobe::adapters::shared::hook::{Happened, Input};
+use tokenprobe_core::domain::words::{AgentId, PromptId, SessionId};
 
 /// The directories of the adapters, in `src/adapters`.
 const CLAUDE: &[&str] = &["claude_code"];
@@ -95,17 +99,7 @@ const ELSEWHERE: [(&str, &[&str]); 3] = [
 /// directories of `src` that do. A module that is not listed is asked through `Agent`.
 type Named = [(&'static str, &'static [&'static str])];
 const NAMED: [(&str, &Named); 3] = [
-    (
-        "claude_code",
-        &[
-            ("time", &["view/", "command/"]),
-            (
-                "repos",
-                &["settings.rs", "system.rs", "listen/", "command/import.rs"],
-            ),
-            ("settings", &["setup/", "labelling.rs"]),
-        ],
-    ),
+    ("claude_code", &[("settings", &["setup/"])]),
     ("codex", &[("settings", &["setup/"])]),
     ("antigravity", &[("settings", &["setup/"])]),
 ];
@@ -117,17 +111,29 @@ const MAY: [(&str, &[&str]); 2] = [
 ];
 
 /// The parts of the program that know no other part of it, by their directories.
-const ALONE: [&str; 5] = [
+const ALONE: [&str; 6] = [
     "store",
     "adapters/antigravity",
     "adapters/claude_code",
     "adapters/codex",
+    "adapters/shared",
     "adapters/wire",
 ];
 
-/// The one of them that every adapter may name: it reads the forms they share and names none of
-/// them. No agent is its, so `NAMED` has no entry of it.
-const SHARED: &str = "crate::adapters::wire::";
+/// Those of them that are of no agent: what the adapters share, and what reads the forms more than
+/// one of them reads. Every adapter may name them, and they name no agent and not each other, so
+/// `NAMED` has no entry of them.
+const OF_NO_AGENT: [&str; 2] = ["shared", "wire"];
+
+/// What the names of the agents have in them, as those of their modules and as a user is shown them.
+const AGENTS: [&str; 6] = [
+    "claude",
+    "Claude",
+    "codex",
+    "Codex",
+    "antigravity",
+    "Antigravity",
+];
 
 fn sources(below: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(below).unwrap() {
@@ -259,11 +265,15 @@ fn the_store_and_each_adapter_name_no_other_part_of_the_program() {
     let adapters = std::fs::read_dir(src.join("adapters")).unwrap();
     let adapters = adapters.filter(|entry| entry.as_ref().unwrap().file_name() != "mod.rs");
     assert_eq!(adapters.count(), ALONE.len() - 1, "one is not in ALONE");
-    // Neither the store nor what the adapters share is an adapter.
-    assert_eq!(NAMED.len(), ALONE.len() - 2, "one is not in NAMED");
+    // The store is no adapter, nor is what is of no agent.
+    let agents = ALONE.len() - 1 - OF_NO_AGENT.len();
+    assert_eq!(NAMED.len(), agents, "one is not in NAMED");
+    let of_no_agent = OF_NO_AGENT.map(|name| format!("crate::adapters::{name}::"));
     for part in ALONE {
         let itself = format!("crate::{}", part.replace('/', "::"));
-        let may_share = part.starts_with("adapters/");
+        let may_share = part
+            .strip_prefix("adapters/")
+            .is_some_and(|name| !OF_NO_AGENT.contains(&name));
         let mut files = Vec::new();
         sources(&src.join(part), &mut files);
         assert!(!files.is_empty());
@@ -274,7 +284,8 @@ fn the_store_and_each_adapter_name_no_other_part_of_the_program() {
             for (at, _) in text.match_indices("crate::") {
                 let named = &text[at..];
                 let line = named.lines().next().unwrap();
-                let is_shared = may_share && named.starts_with(SHARED);
+                let is_shared =
+                    may_share && of_no_agent.iter().any(|of| named.starts_with(of.as_str()));
                 assert!(
                     named.starts_with(&itself) || is_shared,
                     "{}: {line}",
@@ -283,6 +294,101 @@ fn the_store_and_each_adapter_name_no_other_part_of_the_program() {
             }
         }
     }
+}
+
+/// In a comment too: what is said there of one agent is likely to hold for that one alone.
+#[test]
+fn what_is_of_no_agent_holds_no_name_and_no_word_of_one() {
+    let adapters = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters");
+    let words = WORDS.map(|(word, _)| word);
+    let mut holding = Vec::new();
+    for part in OF_NO_AGENT {
+        let mut files = Vec::new();
+        sources(&adapters.join(part), &mut files);
+        assert!(!files.is_empty());
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let all = AGENTS.into_iter().chain(words).chain(AS_WRITTEN);
+            for word in all.filter(|word| text.contains(word)) {
+                holding.push(format!("{}: {word}", file.display()));
+            }
+        }
+    }
+    assert!(holding.is_empty(), "{holding:#?}");
+}
+
+/// What is handed on by the list is named as its own, and the test of who names an adapter does not
+/// see it. A module can be taken into the list by a short name, so nothing at all is handed on.
+#[test]
+fn the_list_of_the_agents_hands_on_nothing() {
+    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/mod.rs");
+    let text = std::fs::read_to_string(list).unwrap();
+    let code = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"));
+    let code = code.collect::<Vec<_>>().join("\n");
+    for statement in code.split(';') {
+        let Some((before, _)) = statement.split_once("use ") else {
+            continue;
+        };
+        if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+            continue;
+        }
+        // What stands before `use` in its own item: `pub`, `pub(crate)`, `pub(in …)` or none.
+        let own = before.rsplit(['{', '}']).next().unwrap_or(before);
+        let is_handed_on = own.split_whitespace().any(|word| word.starts_with("pub"));
+        assert!(!is_handed_on, "{statement}");
+    }
+}
+
+/// Not by their words alone: what the hooks of the three give for a message, and where a subagent
+/// begins, are values of the one type the agents share.
+#[test]
+fn the_hooks_of_every_agent_give_the_values_they_share() {
+    let heard = |agent: Hooked, input: Value| {
+        let heard = agent.heard(&input.to_string()).unwrap();
+        heard.event.expect("an event")
+    };
+    let of = |prompt: Option<&str>, happened| Input {
+        session: SessionId::new("s1").ok(),
+        prompt: prompt.map(|id| PromptId::new(id).unwrap()),
+        happened,
+        unused: Vec::new(),
+    };
+    let child = AgentId::new("a1").unwrap();
+    // The one hook of the Antigravity CLI that says either, in the conversation of the run.
+    let before_a_call = |own: &str| {
+        json!({ "hookEventName": "PreInvocation", "conversationId": own,
+            "rootConversationId": "s1", "invocationNum": 0, "initialNumSteps": 0,
+            "cwd": "/srv/demo" })
+    };
+
+    let message = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1",
+        "prompt_id": "p1", "turn_id": "p1" });
+    for agent in [Hooked::ClaudeCode, Hooked::Codex] {
+        let expected = of(Some("p1"), Happened::Prompt);
+        assert_eq!(heard(agent, message.clone()), expected, "{agent:?}");
+    }
+    assert_eq!(
+        heard(Hooked::Antigravity, before_a_call("s1")),
+        of(None, Happened::Prompt)
+    );
+
+    let start = json!({ "hook_event_name": "SubagentStart", "session_id": "s1",
+        "prompt_id": "p1", "turn_id": "t2", "agent_id": "a1" });
+    let started = Happened::SubagentStart {
+        agent: Some(child.clone()),
+    };
+    assert_eq!(
+        heard(Hooked::ClaudeCode, start.clone()),
+        of(Some("p1"), started.clone())
+    );
+    // The turn of a subagent of Codex is its own, and no prompt.
+    assert_eq!(heard(Hooked::Codex, start), of(None, started));
+    assert_eq!(
+        heard(Hooked::Antigravity, before_a_call("a1")),
+        of(None, Happened::SubagentGo { agent: child })
+    );
 }
 
 #[test]

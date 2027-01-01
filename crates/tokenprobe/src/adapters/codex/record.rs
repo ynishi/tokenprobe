@@ -25,7 +25,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
-use sha2::{Digest as _, Sha256};
 use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{
     Answers, AskedIn, Asker, Call, Client, Path, Run, Site, Source, Statement, Tokens, Unasked,
@@ -33,12 +32,17 @@ use tokenprobe_core::domain::call::{
 };
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{
-    AgentId, AgentKey, AgentName, CallId, ClientName, Digest, Model, Moment, PromptId,
-    ProviderName, Reason, SessionId, ToolCallId, ToolName, TurnId,
+    AgentId, AgentKey, AgentName, CallId, ClientName, Model, Moment, PromptId, ProviderName,
+    SessionId, ToolCallId, ToolName, TurnId,
 };
 
 use super::provider::CLIENT;
 use super::run::run_of;
+use crate::adapters::shared::place::site_of;
+use crate::adapters::shared::read::{Counted, Read, UnreadAt, Unused};
+use crate::adapters::shared::repos::Repos;
+use crate::adapters::shared::time::parse_time;
+use crate::adapters::shared::unread::{self, UnreadBefore};
 
 /// The items that are tool calls, each named by its kind.
 const TOOLS: [&str; 5] = [
@@ -61,32 +65,38 @@ const CONVERSATION: [&str; 5] = [
     "HookPrompt",
 ];
 
-/// What the adapter is handed, since it names no other part of the program.
-pub struct With<'a> {
-    /// When the line is read.
-    pub at: Moment,
-    /// The place a directory is in, by names alone. A name that is no word is left out, and counted
-    /// in what is given beside.
-    pub site: &'a dyn Fn(&str, &mut u64) -> Site,
-    /// The moment a text of a time names.
-    pub time: fn(&str) -> Option<Moment>,
+/// What records of Codex hold beside what they tell, each count after the words it is said in:
+/// always all of them, in this order.
+fn counted(
+    older_version: u64,
+    items_passed_over: u64,
+    values_unused: u64,
+    without_owner: u64,
+) -> Counted {
+    Counted::of(vec![
+        (
+            "records with responses of an earlier version of Codex, which have no id",
+            older_version,
+        ),
+        (
+            "items of records of a kind that is not known, passed over",
+            items_passed_over,
+        ),
+        (
+            "values of records of Codex that could not be used",
+            values_unused,
+        ),
+        (
+            "records of Codex whose first line does not say whose they are, not read",
+            without_owner,
+        ),
+    ])
 }
 
-/// What the lines of one record told.
-pub struct Read {
-    /// For the use case that takes it in.
-    pub told: Told,
-    /// The number of each line that could not be read, and why.
-    pub unread_at: Vec<(u64, String)>,
-    /// It holds tokens of a response that has no id, as an earlier version writes them. They are no
-    /// call.
-    pub of_older_version: bool,
-    /// Items of a kind that is not known.
-    pub items_passed_over: u64,
-    /// Values that could not be used. What held one is told without it.
-    pub unused: u64,
-    /// Names of worktrees that are no word.
-    pub unused_sites: u64,
+/// What is counted of this many files that are named as records and whose first line does not say
+/// whose they are.
+pub(crate) fn without_owner(count: u64) -> Counted {
+    counted(0, 0, 0, count)
 }
 
 /// Whether a record that begins with this line is one of Codex.
@@ -272,11 +282,16 @@ pub struct Reading {
     started: Vec<(AgentId, ToolCallId)>,
     turns: BTreeMap<TurnId, Turn>,
     unread: Vec<Unread>,
-    unread_at: Vec<(u64, String)>,
+    unread_at: Vec<UnreadAt>,
     has_usage: bool,
+    /// It holds tokens of a response that has no id, as an earlier version writes them. They are no
+    /// call.
     of_older_version: bool,
+    /// Items of a kind that is not known.
     items_passed_over: u64,
+    /// Values that could not be used. What held one is told without it.
     unused: u64,
+    /// Names of worktrees that are no word.
     unused_sites: u64,
 }
 
@@ -286,47 +301,48 @@ impl Reading {
         Reading::default()
     }
 
-    /// Reads the next line, without its line break.
-    pub fn line(&mut self, line: &[u8], with: &With<'_>) {
+    /// Reads the next line, without its line break, at `at`. What could not be read before is not
+    /// looked for in a record of Codex.
+    pub fn line(&mut self, line: &[u8], at: Moment, repos: &Repos, _before: &UnreadBefore) {
         self.lines = self.lines.saturating_add(1);
         if self.lines == 1 {
-            self.first(line, with);
+            self.first(line, at);
             return;
         }
         let read: Option<Line> = std::str::from_utf8(line).ok().and_then(object);
         let Some(read) = read else {
-            return self.not_read(line, "it is not a JSON object that has a type", with);
+            return self.not_read(line, "it is not a JSON object that has a type", at);
         };
         let payload = read.payload.map_or("", RawValue::get);
         let taken = match read.kind.as_str() {
             "token_usage_record" => {
                 self.has_usage = true;
-                self.usage(payload, read.timestamp.as_ref(), with.time)
+                self.usage(payload, read.timestamp.as_ref())
             }
             "turn_context" => {
-                self.context(payload, with);
+                self.context(payload, repos);
                 Ok(())
             }
             "event_msg" => {
-                self.event(payload, with);
+                self.event(payload, repos);
                 Ok(())
             }
             // Lines of another type are passed over unread: the conversation is in some of them.
             _ => Ok(()),
         };
         if let Err(why) = taken {
-            self.not_read(line, why, with);
+            self.not_read(line, why, at);
         }
     }
 
-    fn first(&mut self, line: &[u8], with: &With<'_>) {
+    fn first(&mut self, line: &[u8], at: Moment) {
         let meta = meta_of(line).and_then(|said| {
             let session = SessionId::new(said.session_id.as_deref()?).ok()?;
             let agent = run_of(&session, &said.id).ok()?;
             Some((session, agent, said))
         });
         let Some((session, agent, said)) = meta else {
-            return self.not_read(line, "it does not say whose the record is", with);
+            return self.not_read(line, "it does not say whose the record is", at);
         };
         let Ok(name) = ClientName::new(CLIENT) else {
             return;
@@ -354,12 +370,7 @@ impl Reading {
         });
     }
 
-    fn usage(
-        &mut self,
-        payload: &str,
-        timestamp: Option<&Value>,
-        time: fn(&str) -> Option<Moment>,
-    ) -> Result<(), &'static str> {
+    fn usage(&mut self, payload: &str, timestamp: Option<&Value>) -> Result<(), &'static str> {
         let read: UsageLine = object(payload).ok_or("a line of tokens lacks an id or a count")?;
         let Some(meta) = &self.meta else {
             return Ok(());
@@ -404,7 +415,7 @@ impl Reading {
         let prompt = prompt.or_else(|| self.used(root, PromptId::new));
         let timestamp = timestamp.filter(|said| !said.is_null());
         let at = timestamp.and_then(|said| {
-            let at = said.as_str().and_then(time);
+            let at = said.as_str().and_then(|text| parse_time(text).ok());
             if at.is_none() {
                 self.pass_by();
             }
@@ -438,7 +449,7 @@ impl Reading {
         Ok(())
     }
 
-    fn context(&mut self, payload: &str, with: &With<'_>) {
+    fn context(&mut self, payload: &str, repos: &Repos) {
         let Some(read) = object::<ContextLine>(payload) else {
             return self.pass_by();
         };
@@ -450,20 +461,20 @@ impl Reading {
         };
         match directory_of(&cwd) {
             Some(directory) => {
-                let site = (with.site)(&directory, &mut self.unused_sites);
+                let site = site_of(&directory, repos, &mut self.unused_sites);
                 self.turns.entry(turn).or_default().sites.insert(site);
             }
             None => self.pass_by(),
         }
     }
 
-    fn event(&mut self, payload: &str, with: &With<'_>) {
+    fn event(&mut self, payload: &str, repos: &Repos) {
         let Some(event) = object::<EventLine>(payload) else {
             return self.pass_by();
         };
         match event.kind.as_str() {
             "task_started" => self.started_turn(payload),
-            "item_completed" => self.item(payload, with),
+            "item_completed" => self.item(payload, repos),
             "token_count" => {
                 let read = object::<CountLine>(payload);
                 let has_tokens = read
@@ -491,7 +502,7 @@ impl Reading {
         }
     }
 
-    fn item(&mut self, payload: &str, with: &With<'_>) {
+    fn item(&mut self, payload: &str, repos: &Repos) {
         let Some(read) = object::<ItemLine>(payload) else {
             return self.pass_by();
         };
@@ -559,7 +570,7 @@ impl Reading {
         {
             match cwd.as_str().and_then(directory_of) {
                 Some(directory) => {
-                    let site = (with.site)(&directory, &mut self.unused_sites);
+                    let site = site_of(&directory, repos, &mut self.unused_sites);
                     tool.worked_on = WorkPlace::of(site.repo, site.worktree);
                 }
                 None => self.pass_by(),
@@ -637,10 +648,17 @@ impl Reading {
                 ..Told::default()
             },
             unread_at: self.unread_at.clone(),
-            of_older_version: self.of_older_version,
-            items_passed_over: self.items_passed_over,
-            unused: self.unused,
-            unused_sites: self.unused_sites,
+            beside: counted(
+                u64::from(self.of_older_version),
+                self.items_passed_over,
+                self.unused,
+                0,
+            ),
+            unused: Unused {
+                sites: self.unused_sites,
+                ..Unused::default()
+            },
+            ..Read::default()
         }
     }
 
@@ -659,23 +677,13 @@ impl Reading {
     }
 
     /// Keeps a line that cannot be read by the digest and the size of its bytes.
-    fn not_read(&mut self, line: &[u8], why: &str, with: &With<'_>) {
-        self.unread_at.push((self.lines, why.to_owned()));
-        let digest: String = Sha256::digest(line)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        // A digest is a word, and so is every reason given here.
-        let (Ok(digest), Ok(why)) = (Digest::new(&digest), Reason::new(why)) else {
-            return;
-        };
-        self.unread.push(Unread {
-            digest,
-            size: u64::try_from(line.len()).unwrap_or(u64::MAX),
-            path: Path::Record,
-            why,
-            at: with.at,
+    fn not_read(&mut self, line: &[u8], why: &str, at: Moment) {
+        self.unread_at.push(UnreadAt {
+            line: self.lines,
+            why: why.to_owned(),
         });
+        self.unread
+            .extend(unread::input(line, why, Path::Record, at));
     }
 }
 
@@ -728,5 +736,54 @@ mod tests {
         ] {
             assert_eq!(directory_of(text).as_deref(), directory, "{text}");
         }
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_is_kept_by_its_digest_and_size() {
+        let mut reading = Reading::begun();
+        let at = Moment::at(7);
+        reading.line(b"abc", at, &Repos::default(), &UnreadBefore::default());
+        let read = reading.told();
+        let [unread] = read.told.unread.as_slice() else {
+            panic!("one line: {read:?}")
+        };
+        assert_eq!(
+            unread.digest.as_str(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!((unread.size, unread.path, unread.at), (3, Path::Record, at));
+        let why = "it does not say whose the record is";
+        assert_eq!(unread.why.as_str(), why);
+        let why = why.to_owned();
+        assert_eq!(read.unread_at, [UnreadAt { line: 1, why }]);
+    }
+
+    #[test]
+    fn every_count_of_the_records_is_said_also_when_it_is_none() {
+        let counts = |of: &Counted| of.each().map(|(_, count)| count).collect::<Vec<_>>();
+        let mut all = Reading::begun().told().beside;
+        assert_eq!(counts(&all), [0, 0, 0, 0]);
+        assert_eq!(counts(&without_owner(2)), [0, 0, 0, 2]);
+        all.add(&without_owner(2));
+        all.add(&without_owner(1));
+        let each: Vec<_> = all.each().collect();
+        assert_eq!(
+            each,
+            [
+                (
+                    "records with responses of an earlier version of Codex, which have no id",
+                    0
+                ),
+                (
+                    "items of records of a kind that is not known, passed over",
+                    0
+                ),
+                ("values of records of Codex that could not be used", 0),
+                (
+                    "records of Codex whose first line does not say whose they are, not read",
+                    3
+                ),
+            ]
+        );
     }
 }

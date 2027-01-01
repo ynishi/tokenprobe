@@ -86,7 +86,7 @@ mod tests {
     /// The hook and the request tell the same two conversations apart by one rule.
     #[test]
     fn a_request_and_a_hook_say_one_run_of_the_same_two_conversations() {
-        use crate::adapters::antigravity::hook::{Happened, heard};
+        use crate::adapters::antigravity::hook::{Happened, said};
         for (own, root) in [("child", "root"), ("root", "root"), ("child", "")] {
             let input = json!({
                 "hookEventName": "PreInvocation",
@@ -96,7 +96,7 @@ mod tests {
                 "initialNumSteps": 0,
                 "cwd": "/srv/demo",
             });
-            let of_hook = match heard(&input.to_string()).expect("an input") {
+            let of_hook = match said(&input.to_string()).expect("an input") {
                 Happened::Call {
                     run: RunOf::Subagent(key),
                     ..

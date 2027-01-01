@@ -1,16 +1,17 @@
 //! The input and the answer of a hook of Codex, and what is sent of a hook to `listen` (ADR-186).
 //!
 //! ```text
-//! the input ─> Heard { session, happened }
+//! the input ─> heard ─> an event to answer
 //!                Prompt            the user gave a message, with its turn
 //!                SubagentStart     with the id of the subagent
+//!                Other             no answer
+//!              or what `listen` is sent
 //!                Place             a tool call is about to run, or a run ends
 //!                Unread            a hook of a place that lacks what tells one: the member
-//!                Other             no answer
 //!
-//! Sent: Place  ─> the body that `listen` takes ─> Seen { session, look, directory }
+//! Sent: Place  ─> the body that `listen` takes ─> notice ─> the place
 //!       Unread ─> the body that `listen` takes ─> refused, and so counted there
-//! what the agent is told ─> JSON
+//! what the agent is told ─> written ─> JSON
 //! ```
 //!
 //! Of the input the name of the event, the ids of the session, the turn, the subagent and the tool
@@ -26,6 +27,10 @@ use tokenprobe_core::domain::seen::Look;
 use tokenprobe_core::domain::words::{AgentId, NotAWord, PromptId, SessionId, ToolCallId};
 
 use super::run::run_of;
+use crate::adapters::shared::hook::{
+    Answer, FromHook, Happened, Heard, Input, NotAnInput, On, ToAgent,
+};
+use crate::adapters::shared::place::Noticed;
 
 /// The path the hooks of a place are sent to.
 pub const PATH: &str = "/v1/hooks/codex";
@@ -49,10 +54,6 @@ pub mod event {
     pub const ALL: [&str; 5] = [PROMPT, SUBAGENT, PRE_TOOL, STOP, SUBAGENT_STOP];
 }
 
-/// The input is not that of a hook. The error of the parser can quote it, so it is not passed on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotAnInput;
-
 /// The members read of the input, as Codex writes them.
 #[derive(Deserialize)]
 struct Written {
@@ -68,39 +69,6 @@ struct Written {
 
 fn there<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(from).map(Some)
-}
-
-/// What a hook of Codex says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Heard {
-    /// The session.
-    pub session: Option<SessionId>,
-    /// What the hook is run for.
-    pub happened: Happened,
-    /// The ids that are there and cannot be used: the name of the member, and why.
-    pub unused: Vec<(&'static str, NotAWord)>,
-}
-
-/// What Codex runs the hook for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Happened {
-    /// The user gave a message.
-    Prompt(
-        /// Its turn. None for one of a subagent, and where the id cannot be used.
-        Option<PromptId>,
-    ),
-    /// A subagent starts. Its turn is its own and no prompt.
-    SubagentStart {
-        /// Its id.
-        agent: Option<AgentId>,
-    },
-    /// A tool call is about to run, or a run ends: what `listen` is sent of it.
-    Place(Place),
-    /// A hook of a place that lacks what tells one: the first member that is missing or cannot be
-    /// used.
-    Unread(Member),
-    /// Something else.
-    Other,
 }
 
 /// A member of the input that a hook of a place is told by.
@@ -132,7 +100,8 @@ impl Member {
     }
 }
 
-/// Reads the input of a hook.
+/// What a hook that runs a command says. A hook of a place tells `listen` and is answered nothing;
+/// the turn of a subagent that starts is its own and no prompt.
 pub fn heard(input: &str) -> Result<Heard, NotAnInput> {
     let written: Written = serde_json::from_str(input).map_err(|_| NotAnInput)?;
     let name = written.hook_event_name.as_str();
@@ -165,9 +134,10 @@ pub fn heard(input: &str) -> Result<Heard, NotAnInput> {
             .ok()
             .flatten()
     });
-    let happened = match name {
-        event::PROMPT => Happened::Prompt(turn.filter(|_| !of_subagent)),
-        event::SUBAGENT => Happened::SubagentStart { agent },
+    let (happened, prompt) = match name {
+        // None for one of a subagent, and where the id cannot be used.
+        event::PROMPT => (Happened::Prompt, turn.filter(|_| !of_subagent)),
+        event::SUBAGENT => (Happened::SubagentStart { agent }, None),
         _ if of_place => {
             let tool_call = id(
                 &mut unused,
@@ -180,13 +150,14 @@ pub fn heard(input: &str) -> Result<Heard, NotAnInput> {
                 && (agent.is_some() || name != event::SUBAGENT_STOP);
             let is_named = tool_call.is_some() || name != event::PRE_TOOL;
             let directory = written.cwd.as_ref().and_then(Value::as_str);
-            match (&session, &turn, directory) {
-                (None, _, _) => Happened::Unread(Member::SessionId),
-                (_, None, _) => Happened::Unread(Member::TurnId),
-                _ if !is_told => Happened::Unread(Member::AgentId),
-                _ if !is_named => Happened::Unread(Member::ToolUseId),
-                (_, _, None) => Happened::Unread(Member::Cwd),
-                (Some(session), Some(turn), Some(directory)) => Happened::Place(Place {
+            // The first member that is missing or cannot be used is the one that is said.
+            let place = match (&session, &turn, directory) {
+                (None, _, _) => Sent::Unread(Member::SessionId),
+                (_, None, _) => Sent::Unread(Member::TurnId),
+                _ if !is_told => Sent::Unread(Member::AgentId),
+                _ if !is_named => Sent::Unread(Member::ToolUseId),
+                (_, _, None) => Sent::Unread(Member::Cwd),
+                (Some(session), Some(turn), Some(directory)) => Sent::Place(Place {
                     session: session.as_str().to_string(),
                     turn: turn.as_str().to_string(),
                     agent: agent.as_ref().map(|agent| agent.as_str().to_string()),
@@ -195,15 +166,36 @@ pub fn heard(input: &str) -> Result<Heard, NotAnInput> {
                         .map(|id| id.as_str().to_string()),
                     directory: directory.to_string(),
                 }),
-            }
+            };
+            return to_listen(&place);
         }
-        _ => Happened::Other,
+        _ => (Happened::Other, None),
     };
-    Ok(Heard {
+    Ok(Heard::event(Input {
         session,
+        prompt,
         happened,
         unused,
-    })
+    }))
+}
+
+/// What `listen` is sent of a hook of a place.
+fn to_listen(sent: &Sent) -> Result<Heard, NotAnInput> {
+    let lacks = match sent {
+        Sent::Unread(member) => Some(member.name()),
+        Sent::Place(_) => None,
+    };
+    // A value of texts alone is always written.
+    let body = sent.written().map_err(|_| NotAnInput)?;
+    Ok(Heard::sent(body, lacks))
+}
+
+/// What a hook that is sent to `listen` tells it: the place. The command `hook` sends what tells of
+/// one, or that it could not read one.
+pub fn notice(body: &[u8]) -> Result<Option<FromHook>, NotAnInput> {
+    let seen = Sent::read(body)?;
+    let noticed = Noticed::at(seen.session, seen.look, seen.directory)?;
+    Ok(Some(FromHook::Place(noticed)))
 }
 
 /// The id a member holds; none when it is not there, or cannot be used.
@@ -289,41 +281,35 @@ impl Sent {
     }
 }
 
-/// The events at which the agent can be told something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum On {
-    /// The user gave a message.
-    Prompt,
-    /// A subagent starts: this is the one that is told.
-    SubagentStart,
-}
-
 /// An answer to a hook, as Codex reads it.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Told<'a> {
+struct Told<'a> {
     hook_specific_output: Output<'a>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Output<'a> {
     hook_event_name: &'static str,
     additional_context: &'a str,
 }
 
-/// The answer that tells the agent this beside what it reads.
-pub fn told_to_agent(on: On, text: &str) -> Told<'_> {
-    let event = match on {
-        On::Prompt => event::PROMPT,
-        On::SubagentStart => event::SUBAGENT,
+/// The answer as it is written; none when there is nothing to say to it. Nothing of a hook of Codex
+/// is asked for after a tool call or at a stop, and the user is shown nothing.
+pub fn written(answer: &Answer) -> Result<Option<Value>, serde_json::Error> {
+    let told = match &answer.agent {
+        Some(ToAgent::Tell(On::Prompt, text)) => Some((event::PROMPT, text)),
+        Some(ToAgent::Tell(On::SubagentStart, text)) => Some((event::SUBAGENT, text)),
+        Some(ToAgent::Tell(On::ToolDone, _) | ToAgent::Hold(_)) | None => None,
     };
-    Told {
+    let told = told.map(|(event, text)| Told {
         hook_specific_output: Output {
             hook_event_name: event,
             additional_context: text,
         },
-    }
+    });
+    told.map(serde_json::to_value).transpose()
 }
 
 #[cfg(test)]
@@ -351,26 +337,39 @@ mod tests {
         heard(&input.to_string()).expect("an input")
     }
 
+    /// The event of an input that is answered, and of which `listen` is sent nothing.
+    fn event_of(input: &Value) -> Input {
+        let heard = of(input);
+        assert!(heard.sent.is_none(), "{input}");
+        heard.event.expect("an event")
+    }
+
     fn seen(input: &Value) -> Option<(Look, String)> {
-        let Happened::Place(place) = of(input).happened else {
-            return None;
-        };
-        let sent = Sent::Place(place);
-        let body = sent.written().expect("JSON");
+        let heard = of(input);
+        assert!(heard.event.is_none(), "{input}");
+        let sent = heard.sent?;
+        assert_eq!(sent.lacks, None, "{input}");
+        let body = sent.body;
         assert!(!String::from_utf8_lossy(&body).contains("secret"));
         let read: Sent = serde_json::from_slice(&body).expect("what was written");
-        assert_eq!(read, sent);
+        assert!(matches!(read, Sent::Place(_)), "{read:?}");
         let seen = Sent::read(&body).expect("a place");
         Some((seen.look, seen.directory))
     }
 
     #[test]
     fn a_message_is_the_prompt_of_its_turn_and_the_start_of_a_subagent_has_none() {
-        let message = of(&input(event::PROMPT, json!({})));
-        assert_eq!(message.happened, Happened::Prompt(PromptId::new("t1").ok()));
-        let of_agent = of(&input(event::PROMPT, json!({ "agent_id": "a1" })));
-        assert_eq!(of_agent.happened, Happened::Prompt(None));
-        let start = of(&input(event::SUBAGENT, json!({ "agent_id": "a1" })));
+        let message = event_of(&input(event::PROMPT, json!({})));
+        assert_eq!(
+            (message.happened, message.prompt),
+            (Happened::Prompt, PromptId::new("t1").ok())
+        );
+        let of_agent = event_of(&input(event::PROMPT, json!({ "agent_id": "a1" })));
+        assert_eq!(
+            (of_agent.happened, of_agent.prompt),
+            (Happened::Prompt, None)
+        );
+        let start = event_of(&input(event::SUBAGENT, json!({ "agent_id": "a1" })));
         let agent = AgentId::new("a1").ok();
         assert_eq!(start.happened, Happened::SubagentStart { agent });
     }
@@ -402,7 +401,7 @@ mod tests {
     #[test]
     fn an_event_that_is_of_no_place_sends_nothing() {
         for name in ["PostToolUse", "SessionStart"] {
-            assert_eq!(of(&input(name, json!({}))).happened, Happened::Other);
+            assert_eq!(event_of(&input(name, json!({}))).happened, Happened::Other);
         }
     }
 
@@ -435,17 +434,17 @@ mod tests {
                 Member::Cwd,
             ),
         ] {
-            assert_eq!(of(&input).happened, Happened::Unread(lacks), "{input}");
-            let body = Sent::Unread(lacks).written().expect("JSON");
-            let body_text = String::from_utf8(body.clone()).expect("a text");
+            let sent = of(&input).sent.expect("something for `listen`");
+            assert_eq!(sent.lacks, Some(lacks.name()), "{input}");
+            let body_text = String::from_utf8(sent.body.clone()).expect("a text");
             assert_eq!(body_text, format!(r#"{{"unread":"{}"}}"#, lacks.name()));
-            assert!(Sent::read(&body).is_err(), "it is counted as unread");
+            assert!(Sent::read(&sent.body).is_err(), "it is counted as unread");
         }
     }
 
     #[test]
     fn an_input_and_a_body_that_are_none_are_refused() {
-        assert_eq!(heard("secret"), Err(NotAnInput));
+        assert!(matches!(heard("secret"), Err(NotAnInput)));
         assert!(Sent::read(br#"{"secret":1}"#).is_err());
     }
 }

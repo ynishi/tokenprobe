@@ -28,8 +28,9 @@ use super::line::Origin;
 use super::result::{Said, ToolResult, made_by, sole_answered, workflow_of};
 use super::site::{PlaceInput, site_of};
 use super::walk::NOTICE;
-use crate::adapters::claude_code::facts::{Telling, Unused, count};
-use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::claude_code::facts::{Telling, count};
+use crate::adapters::shared::read::Unused;
+use crate::adapters::shared::repos::Repos;
 use crate::adapters::wire::json::{Member, Obj, member_of, opens_an_object, unbuffered};
 
 /// What stands around the id of the tool call in the text of a notice.

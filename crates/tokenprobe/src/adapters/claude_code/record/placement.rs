@@ -29,10 +29,9 @@ use tokenprobe_core::domain::words::{AgentId, AgentName, ToolCallId};
 
 use super::line::{is_blank, optional_word};
 use crate::adapters::claude_code::facts::{agent_name, count};
+use crate::adapters::shared::read::EXTENSION;
 use crate::adapters::wire::json::{Member, opens_an_object};
 
-/// The extension of the name of a record.
-pub(super) const EXTENSION: &str = "jsonl";
 /// The directory of the records of the subagents of a session.
 pub(super) const SUBAGENTS: &str = "subagents";
 /// The one in it of the records of those of workflows, by the names of these.
@@ -217,7 +216,7 @@ fn subagent_of(file: &Path) -> Option<Subagent> {
 }
 
 /// Whether a file is the notes of a workflow, which are no record.
-pub(super) fn is_journal(file: &Path) -> bool {
+pub(crate) fn is_journal(file: &Path) -> bool {
     name_of(file).is_some_and(|name| name.starts_with(JOURNAL))
         && file.parent().is_some_and(is_of_workflow)
 }

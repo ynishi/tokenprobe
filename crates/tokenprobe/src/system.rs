@@ -11,7 +11,7 @@ use tokenprobe_core::app::stopped::Stopped;
 use tokenprobe_core::domain::words::Moment;
 use tokenprobe_core::ports::{Clock, Ids};
 
-use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::shared::repos::Repos;
 use crate::settings::Settings;
 
 /// Which tokenprobe this is. `build.rs` says how it is told: a build that is no release names the

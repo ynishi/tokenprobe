@@ -17,8 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::adapters::claude_code::repos;
-use crate::adapters::{AsRead, Read, SourceError, Unopened, UnreadAt, UnreadBefore, record_files};
+use crate::adapters::record_files;
+use crate::adapters::shared::read::{AsRead, Read, SourceError, Unopened, UnreadAt};
+use crate::adapters::shared::repos;
+use crate::adapters::shared::unread::UnreadBefore;
 use crate::records::read_file;
 use tokenprobe_core::app;
 use tokenprobe_core::app::intake::Taken;
@@ -179,7 +181,7 @@ impl Told {
         let gone = [("files gone before they were read", self.gone)];
         let left_out = self.as_read.left_out().into_iter();
         let all = no_calls.chain(gone).chain(left_out);
-        for (what, count) in all.chain(self.as_read.of_codex_alone()) {
+        for (what, count) in all.chain(self.as_read.beside.each()) {
             writeln!(out, "{what}: {count}")?;
         }
         writeln!(

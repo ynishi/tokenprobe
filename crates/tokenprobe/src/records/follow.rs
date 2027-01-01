@@ -9,7 +9,11 @@ use tokenprobe_core::domain::words::Moment;
 
 use super::lines::ReadTo;
 use super::{Found, Stamp};
-use crate::adapters::{Follow, Read, Reading, Repos, UnreadBefore};
+use crate::adapters::Reading;
+use crate::adapters::shared::found::Follow;
+use crate::adapters::shared::read::Read;
+use crate::adapters::shared::repos::Repos;
+use crate::adapters::shared::unread::UnreadBefore;
 
 /// Why a record is looked at.
 #[derive(Clone, Copy, Debug)]

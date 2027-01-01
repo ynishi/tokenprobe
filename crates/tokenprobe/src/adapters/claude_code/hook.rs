@@ -2,7 +2,7 @@
 //! answer, and in which words, is decided by the command.
 //!
 //! ```text
-//! the input ─> Input { session, prompt, happened }
+//! the input that runs a command ─> heard ─> Input { session, prompt, happened }
 //!                Prompt            the user gave a message
 //!                SubagentStart     with its id: what its start is told by
 //!                Labelled          the tool `label` did what it was asked: with the tool call, and
@@ -10,7 +10,8 @@
 //!                Stop              the agent is about to stop
 //!                Other             no answer
 //!
-//! Answer { agent: Tell | Hold, user } ─> JSON
+//! the input sent to `listen` ─> notice ─> the place it tells of (`stand`)
+//! Answer { agent: Tell | Hold, user } ─> written ─> JSON
 //! ```
 //!
 //! Of the input the name of the event, the ids of the session, the prompt, the subagent and the tool
@@ -21,23 +22,19 @@
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokenprobe_core::domain::label::Placed;
-use tokenprobe_core::domain::words::{
-    AgentId, AgentKey, NotAWord, PromptId, SessionId, ToolCallId,
-};
+use tokenprobe_core::domain::words::{AgentId, NotAWord, PromptId, SessionId, ToolCallId};
 
 use crate::adapters::claude_code::settings::wanted::event;
+use crate::adapters::claude_code::stand;
+use crate::adapters::shared::hook::{
+    Answer, FromHook, Happened, Heard, Input, Labelled, NotAnInput, On, ToAgent, Within,
+};
 
 /// The most characters of context Claude Code takes from a hook as it is.
 pub const LIMIT: usize = 10_000;
 
 /// The variable that says whether a person is there, and what it holds when one is.
 pub const ATTENDED: (&str, &str) = ("CLAUDE_CODE_SESSION_ATTENDED", "1");
-
-/// The input is not that of a hook. The error of the parser can quote it, so it is not passed on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the input is not that of a hook")]
-pub struct NotAnInput;
 
 /// The members read of the input, as Claude Code writes them.
 #[derive(Deserialize)]
@@ -60,138 +57,53 @@ struct ToolInput {
     agent: Option<IgnoredAny>,
 }
 
-/// The input of a hook.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Input {
-    /// The session.
-    pub session: Option<SessionId>,
-    /// The prompt the session is in.
-    pub prompt: Option<PromptId>,
-    /// What the hook is run for.
-    pub happened: Happened,
-    /// The ids that are there and cannot be used: the name of the member, and why.
-    pub unused: Vec<(&'static str, NotAWord)>,
+/// What a hook that runs a command says. `label` is the name Claude Code gives the tool `label`.
+pub fn heard(input: &str, label: &str) -> Result<Heard, NotAnInput> {
+    read(input, label).map(Heard::event)
 }
 
-/// What Claude Code runs the hook for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Happened {
-    /// The user gave a message.
-    Prompt,
-    /// A subagent starts.
-    SubagentStart {
-        /// Its id.
-        agent: Option<AgentId>,
-    },
-    /// A go of a subagent begins, with a client that has no hook at its start alone: it is told to
-    /// label while it has no account.
-    SubagentGo {
-        /// Its id.
-        agent: AgentId,
-    },
-    /// The tool `label` was called, and did what it was asked.
-    Labelled(Labelled),
-    /// The agent is about to stop.
-    Stop {
-        /// It was held before.
-        held_before: bool,
-    },
-    /// Something else, which has no answer.
-    Other,
+/// What a hook that is sent to `listen` tells it: none for a hook that tells of no place.
+pub fn notice(body: &[u8]) -> Result<Option<FromHook>, NotAnInput> {
+    stand::read(body).map(|noticed| noticed.map(FromHook::Place))
 }
 
-/// A call of the tool `label` that is done.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Labelled {
-    /// The tool call.
-    pub tool_call: Option<ToolCallId>,
-    /// It was given an account.
-    pub account: bool,
-    /// It was given a subagent to label, and not the work it was made in.
-    pub agent: bool,
-    /// The one that made it.
-    pub within: Within,
-}
-
-/// Which run made a tool call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Within {
-    /// The session itself.
-    Main,
-    /// A subagent; its id, when it can be used.
-    Agent(Option<AgentId>),
-}
-
-impl Input {
-    /// Reads the input of a hook. `label` is the name Claude Code gives the tool `label`.
-    pub fn read(text: &str, label: &str) -> Result<Input, NotAnInput> {
-        let written: Written = serde_json::from_str(text).map_err(|_| NotAnInput)?;
-        let mut ids = Ids(Vec::new());
-        let session = ids.id("session_id", written.session_id.as_deref(), SessionId::new);
-        let prompt = ids.id("prompt_id", written.prompt_id.as_deref(), PromptId::new);
-        let agent = ids.id("agent_id", written.agent_id.as_deref(), AgentId::new);
-        let happened = match written.hook_event_name.as_str() {
-            event::PROMPT => Happened::Prompt,
-            event::SUBAGENT => Happened::SubagentStart { agent },
-            event::STOP => Happened::Stop {
-                held_before: written.stop_hook_active,
-            },
-            event::TOOL if written.tool_name.as_deref() == Some(label) => {
-                let named = written.tool_input;
-                Happened::Labelled(Labelled {
-                    tool_call: ids.id(
-                        "tool_use_id",
-                        written.tool_use_id.as_deref(),
-                        ToolCallId::new,
-                    ),
-                    account: named.as_ref().is_some_and(|named| named.account.is_some()),
-                    agent: named.is_some_and(|named| named.agent.is_some()),
-                    within: match written.agent_id {
-                        None => Within::Main,
-                        Some(_) => Within::Agent(agent),
-                    },
-                })
-            }
-            _ => Happened::Other,
-        };
-        Ok(Input {
-            session,
-            prompt,
-            happened,
-            unused: ids.0,
-        })
-    }
-
-    /// The subagent that starts, and the prompt the session is in: what its start is told by.
-    pub fn began(&self) -> Option<(AgentKey, PromptId)> {
-        let Happened::SubagentStart { agent } = &self.happened else {
-            return None;
-        };
-        let key = AgentKey {
-            session: self.session.clone()?,
-            agent: agent.clone()?,
-        };
-        Some((key, self.prompt.clone()?))
-    }
-
-    /// The tool call that gave a label, and what it was made in. One that labelled a subagent by its id
-    /// put nothing on what it was made in.
-    pub fn placed(&self) -> Option<(ToolCallId, Placed)> {
-        let Happened::Labelled(Labelled {
-            tool_call,
-            agent: false,
-            within,
-            ..
-        }) = &self.happened
-        else {
-            return None;
-        };
-        let placed = match within {
-            Within::Main => Placed::InPrompt(self.prompt.clone()?),
-            Within::Agent(agent) => Placed::InAgent(agent.clone()?),
-        };
-        Some((tool_call.clone()?, placed))
-    }
+/// Reads the input of a hook. `label` is the name Claude Code gives the tool `label`.
+fn read(text: &str, label: &str) -> Result<Input, NotAnInput> {
+    let written: Written = serde_json::from_str(text).map_err(|_| NotAnInput)?;
+    let mut ids = Ids(Vec::new());
+    let session = ids.id("session_id", written.session_id.as_deref(), SessionId::new);
+    let prompt = ids.id("prompt_id", written.prompt_id.as_deref(), PromptId::new);
+    let agent = ids.id("agent_id", written.agent_id.as_deref(), AgentId::new);
+    let happened = match written.hook_event_name.as_str() {
+        event::PROMPT => Happened::Prompt,
+        event::SUBAGENT => Happened::SubagentStart { agent },
+        event::STOP => Happened::Stop {
+            held_before: written.stop_hook_active,
+        },
+        event::TOOL if written.tool_name.as_deref() == Some(label) => {
+            let named = written.tool_input;
+            Happened::Labelled(Labelled {
+                tool_call: ids.id(
+                    "tool_use_id",
+                    written.tool_use_id.as_deref(),
+                    ToolCallId::new,
+                ),
+                account: named.as_ref().is_some_and(|named| named.account.is_some()),
+                agent: named.is_some_and(|named| named.agent.is_some()),
+                within: match written.agent_id {
+                    None => Within::Main,
+                    Some(_) => Within::Agent(agent),
+                },
+            })
+        }
+        _ => Happened::Other,
+    };
+    Ok(Input {
+        session,
+        prompt,
+        happened,
+        unused: ids.0,
+    })
 }
 
 /// The ids of an input as they are read, with those that cannot be used.
@@ -215,44 +127,12 @@ impl Ids {
     }
 }
 
-/// What a hook answers. With neither, it writes nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Answer {
-    /// To the agent.
-    pub agent: Option<ToAgent>,
-    /// To the user, who sees it as a warning.
-    pub user: Option<String>,
-}
-
-/// What the agent is answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToAgent {
-    /// It is told this beside what it reads.
-    Tell(On, String),
-    /// It does not stop, and is told why. Claude Code goes on for the context a stop is answered with,
-    /// as it does for `"decision": "block"`, but shows the user that one as a problem. The stop after
-    /// it says that the agent was held before.
-    Hold(String),
-}
-
-/// The events at which the agent can be told something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum On {
-    /// The user gave a message.
-    Prompt,
-    /// A subagent starts: this is the one that is told.
-    SubagentStart,
-    /// A tool call was done.
-    ToolDone,
-}
-
-impl On {
-    fn event(self) -> &'static str {
-        match self {
-            On::Prompt => event::PROMPT,
-            On::SubagentStart => event::SUBAGENT,
-            On::ToolDone => event::TOOL,
-        }
+/// The name Claude Code has for an event at which the agent can be told something.
+fn event_of(on: On) -> &'static str {
+    match on {
+        On::Prompt => event::PROMPT,
+        On::SubagentStart => event::SUBAGENT,
+        On::ToolDone => event::TOOL,
     }
 }
 
@@ -273,42 +153,44 @@ struct Told<'a> {
     additional_context: &'a str,
 }
 
-impl Answer {
-    /// The answer as it is written; none when there is nothing to say.
-    pub fn written(&self) -> Result<Option<Value>, serde_json::Error> {
-        if *self == Answer::default() {
-            return Ok(None);
-        }
-        let mut dto = AnswerDto {
-            system_message: self.user.as_deref(),
-            ..AnswerDto::default()
-        };
-        let told = self.agent.as_ref().map(|agent| match agent {
-            ToAgent::Tell(on, text) => (on.event(), text),
-            ToAgent::Hold(why) => (event::STOP, why),
-        });
-        dto.hook_specific_output = told.map(|(hook_event_name, text)| Told {
-            hook_event_name,
-            additional_context: text,
-        });
-        serde_json::to_value(dto).map(Some)
+/// The answer as it is written; none when there is nothing to say.
+///
+/// An agent that is held is answered with a context of its stop: Claude Code goes on for it, as it
+/// does for `"decision": "block"`, but shows the user that one as a problem.
+pub fn written(answer: &Answer) -> Result<Option<Value>, serde_json::Error> {
+    if *answer == Answer::default() {
+        return Ok(None);
     }
+    let mut dto = AnswerDto {
+        system_message: answer.user.as_deref(),
+        ..AnswerDto::default()
+    };
+    let told = answer.agent.as_ref().map(|agent| match agent {
+        ToAgent::Tell(on, text) => (event_of(*on), text),
+        ToAgent::Hold(why) => (event::STOP, why),
+    });
+    dto.hook_specific_output = told.map(|(hook_event_name, text)| Told {
+        hook_event_name,
+        additional_context: text,
+    });
+    serde_json::to_value(dto).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokenprobe_core::domain::label::Placed;
 
-    fn read(input: Value) -> Input {
-        Input::read(&input.to_string(), "mcp__tokenprobe__label").expect("an input")
+    fn read_value(input: Value) -> Input {
+        read(&input.to_string(), "mcp__tokenprobe__label").expect("an input")
     }
 
     #[test]
     fn a_start_of_a_subagent_is_told_by_the_ids_alone() {
         let start = json!({ "hook_event_name": "SubagentStart", "session_id": "s", "prompt_id": "p",
             "agent_id": "a", "agent_type": "Explore", "cwd": "/srv/secret" });
-        let (key, prompt) = read(start.clone()).began().expect("a start");
+        let (key, prompt) = read_value(start.clone()).began().expect("a start");
         assert_eq!(
             (key.session.as_str(), key.agent.as_str(), prompt.as_str()),
             ("s", "a", "p")
@@ -316,22 +198,28 @@ mod tests {
         for member in ["session_id", "prompt_id", "agent_id"] {
             let mut without = start.clone();
             without[member] = Value::Null;
-            assert_eq!(read(without).began(), None, "{member}");
+            assert_eq!(read_value(without).began(), None, "{member}");
         }
-        assert_eq!(read(json!({ "hook_event_name": "Stop" })).began(), None);
+        assert_eq!(
+            read_value(json!({ "hook_event_name": "Stop" })).began(),
+            None
+        );
     }
 
     #[test]
     fn an_id_that_cannot_be_used_is_told_of_and_one_that_is_not_there_is_not() {
         let whole = json!({ "hook_event_name": "PostToolUse", "session_id": "s", "prompt_id": "p",
             "agent_id": "a", "tool_name": "mcp__tokenprobe__label", "tool_use_id": "t" });
-        assert_eq!(read(whole.clone()).unused, []);
+        assert_eq!(read_value(whole.clone()).unused, []);
         for member in ["session_id", "prompt_id", "agent_id", "tool_use_id"] {
             let mut input = whole.clone();
             input[member] = json!("");
-            assert_eq!(read(input.clone()).unused, [(member, NotAWord::Empty)]);
+            assert_eq!(
+                read_value(input.clone()).unused,
+                [(member, NotAWord::Empty)]
+            );
             input[member] = Value::Null;
-            assert_eq!(read(input).unused, [], "{member}");
+            assert_eq!(read_value(input).unused, [], "{member}");
         }
     }
 
@@ -342,7 +230,7 @@ mod tests {
         for (name, value) in more.as_object().expect("members") {
             input[name] = value.clone();
         }
-        read(input)
+        read_value(input)
     }
 
     #[test]
@@ -387,41 +275,36 @@ mod tests {
 
     #[test]
     fn an_input_that_is_none_is_not_quoted() {
-        let refused =
-            Input::read(r#"{"secret":1}"#, "mcp__tokenprobe__label").expect_err("no input");
+        let refused = read(r#"{"secret":1}"#, "mcp__tokenprobe__label").expect_err("no input");
         assert_eq!(refused.to_string(), "the input is not that of a hook");
     }
 
     #[test]
     fn an_answer_is_written_as_the_client_reads_it() {
-        let written = |agent, user: Option<&str>| {
-            Answer {
+        let of = |agent, user: Option<&str>| {
+            written(&Answer {
                 agent,
                 user: user.map(str::to_owned),
-            }
-            .written()
+            })
             .expect("JSON")
         };
-        assert_eq!(written(None, None), None);
+        assert_eq!(of(None, None), None);
         for (on, event) in [
             (On::Prompt, "UserPromptSubmit"),
             (On::SubagentStart, "SubagentStart"),
             (On::ToolDone, "PostToolUse"),
         ] {
             assert_eq!(
-                written(Some(ToAgent::Tell(on, "a".to_owned())), None),
+                of(Some(ToAgent::Tell(on, "a".to_owned())), None),
                 Some(json!({ "hookSpecificOutput":
                     { "hookEventName": event, "additionalContext": "a" } }))
             );
         }
         assert_eq!(
-            written(Some(ToAgent::Hold("b".to_owned())), Some("c")),
+            of(Some(ToAgent::Hold("b".to_owned())), Some("c")),
             Some(json!({ "hookSpecificOutput":
                 { "hookEventName": "Stop", "additionalContext": "b" }, "systemMessage": "c" }))
         );
-        assert_eq!(
-            written(None, Some("c")),
-            Some(json!({ "systemMessage": "c" }))
-        );
+        assert_eq!(of(None, Some("c")), Some(json!({ "systemMessage": "c" })));
     }
 }

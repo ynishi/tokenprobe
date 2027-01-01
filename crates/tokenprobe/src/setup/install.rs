@@ -37,8 +37,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::adapters::claude_code::settings::client::{self, ClientError, Registered};
 use crate::adapters::claude_code::settings::file::{self, Edit, Settings};
 use crate::adapters::claude_code::settings::wanted::{
-    self, Handler, Owner, Wanted, WantedHook, event, owner, typed,
+    self, Handler, Owner, Wanted, WantedHook, event, owner,
 };
+use crate::adapters::shared::shell::typed;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

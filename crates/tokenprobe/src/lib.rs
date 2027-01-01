@@ -51,7 +51,7 @@
 //!
 //! | module | holds |
 //! |---|---|
-//! | `adapters` | what is known of each agent, Claude Code, Codex and the Antigravity CLI: a module for each, and the list of them that the rest asks |
+//! | `adapters` | what is known of each agent, Claude Code, Codex and the Antigravity CLI: a module for each, the list of them that the rest asks, and the values they share |
 //! | `store` | how the ledger is kept |
 //! | `records` | a session record, read whole or read on as it grows |
 //! | `command` | the commands, one module each |
@@ -72,7 +72,8 @@
 //! an agent writes, sends and reads is known to its module of `adapters` alone, and how the ledger
 //! is kept to `store` alone; neither knows the other, nor the commands. For its words the rest of
 //! the program asks `adapters::Agent`, for its session records `adapters::Recorded` and for its
-//! hooks `adapters::Hooked`. `adapters` says what names a module itself.
+//! hooks `adapters::Hooked`. `adapters` says what names a module itself. The values every agent
+//! gives in one form stand in `adapters::shared`, which names no agent.
 //!
 //! There is one program for all of it, with every adapter in it and no feature to choose. This crate is
 //! that program: what of it is public is so for its own tests, and changes without notice.

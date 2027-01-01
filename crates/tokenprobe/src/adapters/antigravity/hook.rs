@@ -8,12 +8,14 @@
 //!                Tie      a tool call started a subagent, or sent one a message: ids alone
 //!                Unread   what is read of it is missing or cannot be used: the member
 //!                Other    nothing
+//!          ─> heard ─> what `listen` is sent, and, at the first model call of a go, an event to
+//!                      answer
 //!
-//! Sent: Place | Tie | Unread ─> the body that `listen` takes
+//! Sent: Place | Tie | Unread ─> the body that `listen` takes ─> notice
 //!       Place  ─> the session, what was looked at, the directory
 //!       Tie    ─> what is told of the subagent
 //!       Unread ─> refused, and so counted there
-//! what the agent is told ─> JSON
+//! what the agent is told ─> written ─> JSON
 //! ```
 //!
 //! Of the input the name of the event, the ids of the two conversations and of the tool call, the
@@ -30,6 +32,10 @@ use tokenprobe_core::domain::words::{AgentId, AgentKey, SessionId, ToolCallId};
 
 pub use super::run::RunOf;
 use super::run::{Untold, run_of};
+use crate::adapters::shared::hook::{
+    Answer, FromHook, Happened as Of, Heard, Input, NotAnInput, On, ToAgent,
+};
+use crate::adapters::shared::place::Noticed;
 
 /// The path the hooks are sent to.
 pub const PATH: &str = "/v1/hooks/antigravity";
@@ -49,10 +55,6 @@ pub mod event {
 /// The tools whose call ties a subagent.
 const STARTS_A_SUBAGENT: &str = "invoke_subagent";
 const SENDS_A_MESSAGE: &str = "send_message";
-
-/// The input is not that of a hook. The error of the parser can quote it, so it is not passed on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotAnInput;
 
 /// The members read of the input, as the client writes them.
 #[derive(Deserialize)]
@@ -272,8 +274,53 @@ impl Tie {
     }
 }
 
-/// Reads the input of a hook.
-pub fn heard(input: &str) -> Result<Happened, NotAnInput> {
+/// What a hook that runs a command says. Before the first model call of a go the agent is asked for
+/// a label, beside what `listen` is sent.
+pub fn heard(input: &str) -> Result<Heard, NotAnInput> {
+    // A value of texts and numbers alone is always written.
+    let body = |sent: Sent| sent.written().map_err(|_| NotAnInput);
+    Ok(match said(input)? {
+        Happened::Call { place, opens, run } => {
+            let event = opens.then(|| {
+                let (session, happened) = match run {
+                    RunOf::Itself(session) => (session, Of::Prompt),
+                    RunOf::Subagent(key) => (key.session, Of::SubagentGo { agent: key.agent }),
+                };
+                // The go is not named, so the label of this one is given with the tool alone.
+                Input {
+                    session: Some(session),
+                    prompt: None,
+                    happened,
+                    unused: Vec::new(),
+                }
+            });
+            let sent = Heard::sent(body(Sent::Place(place))?, None);
+            Heard { event, ..sent }
+        }
+        Happened::Tie(tie) => Heard::sent(body(Sent::Tie(tie))?, None),
+        Happened::Unread(member) => Heard::sent(body(Sent::Unread(member))?, Some(member.name())),
+        Happened::Other => Heard::default(),
+    })
+}
+
+/// What a hook that is sent to `listen` tells it: the place, or what a tool call ties. The command
+/// `hook` sends these, or that it could not read one.
+pub fn notice(body: &[u8]) -> Result<Option<FromHook>, NotAnInput> {
+    match Sent::read(body)? {
+        Seen::Place {
+            session,
+            look,
+            directory,
+        } => {
+            let noticed = Noticed::at(session, look, directory)?;
+            Ok(Some(FromHook::Place(noticed)))
+        }
+        Seen::Tie(subagent) => Ok(Some(FromHook::Tie(subagent))),
+    }
+}
+
+/// Reads what the input of a hook says.
+pub(super) fn said(input: &str) -> Result<Happened, NotAnInput> {
     let written: Written = serde_json::from_str(input).map_err(|_| NotAnInput)?;
     let happened = match written.event.as_str() {
         event::PRE_INVOCATION => before_a_call(&written),
@@ -399,32 +446,43 @@ fn has_the_form_of_a_conversation(word: &str) -> bool {
 
 /// An answer to a hook, as the client reads it. An answer with a member it does not know is dropped
 /// whole.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Told<'a> {
+struct Told<'a> {
     inject_steps: [Step<'a>; 1],
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Step<'a> {
     system_message: Message<'a>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Message<'a> {
     system_message: &'a str,
 }
 
 /// The answer that tells the agent this before the model is called.
-pub fn told_to_agent(text: &str) -> Told<'_> {
+fn told_to_agent(text: &str) -> Told<'_> {
     let system_message = Message {
         system_message: text,
     };
     Told {
         inject_steps: [Step { system_message }],
     }
+}
+
+/// The answer as it is written; none when there is nothing to say to it. The user is shown nothing.
+pub fn written(answer: &Answer) -> Result<Option<Value>, serde_json::Error> {
+    let told = match &answer.agent {
+        // One hook tells both: before the first model call of a go.
+        Some(ToAgent::Tell(On::Prompt | On::SubagentStart, text)) => Some(text),
+        Some(ToAgent::Tell(On::ToolDone, _) | ToAgent::Hold(_)) | None => None,
+    };
+    let told = told.map(|text| told_to_agent(text));
+    told.map(serde_json::to_value).transpose()
 }
 
 #[cfg(test)]
@@ -480,7 +538,7 @@ mod tests {
     }
 
     fn of(input: &Value) -> Happened {
-        heard(&input.to_string()).expect("an input")
+        said(&input.to_string()).expect("an input")
     }
 
     /// The body that is sent, which holds nothing that is not read.
@@ -675,7 +733,7 @@ mod tests {
             assert_eq!(of(&input), Happened::Other);
         }
         for input in [MARK, "{}", "[]"] {
-            assert_eq!(heard(input), Err(NotAnInput), "{input}");
+            assert_eq!(said(input), Err(NotAnInput), "{input}");
         }
         assert!(Sent::read(br#"{"secret":1}"#).is_err());
     }

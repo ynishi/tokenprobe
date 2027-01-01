@@ -44,8 +44,10 @@ use tokenprobe_core::domain::words::{AgentId, CallId, ClientName, Moment, Sessio
 use tokenprobe_core::ports::{CallRepository, Clock, RepositoryFailed};
 
 use super::say;
-use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::{Agent, AsRead, Follow, RecordName, Recorded};
+use crate::adapters::shared::found::{Follow, RecordName};
+use crate::adapters::shared::read::AsRead;
+use crate::adapters::shared::repos::Repos;
+use crate::adapters::{self, Agent, Recorded};
 use crate::records::{Following, Found, Of, ReadOn, Records, Stamp, Why, is_to_read};
 use crate::store::{FileMark, Mark, Marking, Store};
 use crate::system::{self, LOCK_WAIT, SystemClock};
@@ -266,8 +268,8 @@ impl Tally {
         }
         // Those are not read, so none of them is among the records read.
         if !self.without_owner.is_empty() {
-            let beyond = all.beyond.get_or_insert_default();
-            beyond.without_owner += self.without_owner.len() as u64;
+            let count = self.without_owner.len() as u64;
+            all.beside.add(&adapters::without_owner(count));
         }
         all
     }

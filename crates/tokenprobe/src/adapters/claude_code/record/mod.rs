@@ -1,9 +1,7 @@
 //! The session records of Claude Code, one file at a time (ADR-4, ADR-5, ADR-21, ADR-43, REQ-8, REQ-43).
 //!
 //! ```text
-//! a path ─> list() ─> the `.jsonl` files, in sorted path order      a symlink is not followed; what a
-//!                                                                   file manager leaves, and the notes
-//!                                                                   of a workflow, are passed over
+//! a path ─> shared::read::list() ─> the files, of which the notes of a workflow are passed over
 //! a session ─> places ─> where its records are
 //!
 //! one file, its lines in order, as who reads it gives them to a `Reading`
@@ -46,17 +44,8 @@
 //! - A commit belongs to the tool call that made it, and this to the response that asked for it. When no
 //!   response of the file did, it is told of the tool call alone.
 //!
-//! # Errors
-//!
-//! - `NotATranscript`: the path is neither a `.jsonl` file nor a directory, or does not exist. Give a
-//!   record file, or a directory that holds them.
-//! - `Io`: the operating system refused the path or the file. Fix the cause and run again. A directory
-//!   below the path that cannot be listed is no error: it is named with the reason ([`Listed`]), and
-//!   the rest is read. A file that was listed and is gone when it is read is counted ([`Read::gone`]).
-//!
-//! A line that cannot be read is no error: it is an unread input, kept by the digest and the size of its
-//! bytes without the line break, and [`Read::unread_at`] says where it is. One that could not be read
-//! before and is read now is told by the same digest, when who reads looks for it
+//! What a file tells is a [`Read`], which also says what of it could not be read. A line that could not
+//! be read before and is read now is told by the same digest, when who reads looks for it
 //! ([`UnreadBefore`]).
 
 mod calls;
@@ -70,185 +59,27 @@ mod tied;
 mod walk;
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
 use std::io;
 use std::path::{Path as FilePath, PathBuf};
 
-use tokenprobe_core::app::intake::Told;
 use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran};
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{AgentKey, CallId, Moment, PromptId, SessionId, SkillName};
 
 use calls::{Later, read_calls};
 use line::{Kind, Response, read_line};
-use placement::{AgentsIn, EXTENSION, NoMeta, Placement, agents_in, dir_of_workflow, is_journal};
+use placement::{AgentsIn, NoMeta, Placement, agents_in, dir_of_workflow};
 use skill::{Lines, SkillWays};
 use walk::{Chain, FileShape, Found, Shape, Start, Walks};
 
-// The same directory names the same worktree and repository, whether a line or a hook gives it.
-pub(crate) use site::{repo_of, worktree_in};
+// A listing passes these over, and it is told which they are.
+pub(crate) use placement::is_journal;
 
-use crate::adapters::claude_code::facts::{Telling, UnreadBefore, Unused, count};
-use crate::adapters::claude_code::repos::Repos;
+use crate::adapters::claude_code::facts::{Telling, count};
+use crate::adapters::shared::read::{Read, Unopened, UnreadAt, Unused};
+use crate::adapters::shared::repos::Repos;
+use crate::adapters::shared::unread::UnreadBefore;
 use crate::adapters::wire::json::Member;
-
-/// Why a source could not be read.
-#[derive(Debug, thiserror::Error)]
-pub enum SourceError {
-    /// The operating system refused a step.
-    #[error("{context}: {source}")]
-    Io {
-        /// Which step on which file failed.
-        context: String,
-        /// Why the operating system refused.
-        #[source]
-        source: io::Error,
-    },
-    /// The path given is not something that is read.
-    #[error("not a transcript: {0}")]
-    NotATranscript(&'static str),
-}
-
-impl SourceError {
-    /// The operating system refused this step on this file.
-    pub fn io(what: &str, path: &FilePath, source: io::Error) -> SourceError {
-        SourceError::Io {
-            context: format!("{what} ({})", path.display()),
-            source,
-        }
-    }
-}
-
-/// A file or a directory that could not be read, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unopened {
-    /// The file or the directory.
-    pub path: PathBuf,
-    /// Why the operating system refused.
-    pub reason: String,
-}
-
-impl Unopened {
-    fn new(path: &FilePath, error: &io::Error) -> Unopened {
-        Unopened {
-            path: path.to_path_buf(),
-            reason: error.to_string(),
-        }
-    }
-}
-
-/// The records a path names.
-#[derive(Debug, Default)]
-pub struct Listed {
-    /// The files, in sorted path order.
-    pub files: Vec<PathBuf>,
-    /// What below the path could not be listed.
-    pub unopened: Vec<Unopened>,
-}
-
-/// A line that could not be read. The ledger does not keep where it is: a path names the user and the
-/// place of the work.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnreadAt {
-    /// The number of the line in its file.
-    pub line: u64,
-    /// Why it could not be read.
-    pub why: String,
-}
-
-/// What one file told.
-#[derive(Debug, Default)]
-pub struct Read {
-    /// For the use case that takes it in.
-    pub told: Told,
-    /// The lines that could not be read.
-    pub unread_at: Vec<UnreadAt>,
-    /// The file ends with a line that is still being written: who reads the file next reads it.
-    pub unfinished: bool,
-    /// The file was listed and is gone. There is nothing to read, and that is no error (ADR-132).
-    pub gone: bool,
-    /// Response lines with no request id or no usage, which are no call.
-    pub without_id: u64,
-    /// Lines that answer a request that failed, which are no call.
-    pub error_responses: u64,
-    /// Blocks of responses passed over, their form not known.
-    pub blocks_passed_over: u64,
-    /// Values that could not be used. What held one is told without it.
-    pub unused: Unused,
-    /// The directories of workflows that could not be listed: what started their subagents is not told.
-    pub unopened: Vec<Unopened>,
-}
-
-// ---- which files ----------------------------------------------------------
-
-/// The records a path names: one `.jsonl` file, or those of a directory searched recursively for them.
-pub fn list(path: &FilePath) -> Result<Listed, SourceError> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(SourceError::NotATranscript("the path does not exist"));
-        }
-        Err(error) => {
-            return Err(SourceError::io(
-                "reading the attributes of the path",
-                path,
-                error,
-            ));
-        }
-    };
-    let mut listed = Listed::default();
-    if metadata.is_dir() {
-        list_below(path, &mut listed)
-            .map_err(|error| SourceError::io("listing a directory of transcripts", path, error))?;
-        listed.files.sort();
-    } else if !metadata.is_file() {
-        return Err(SourceError::NotATranscript(
-            "the path is neither a file nor a directory",
-        ));
-    } else if is_jsonl(path) {
-        listed.files.push(path.to_path_buf());
-    } else {
-        return Err(SourceError::NotATranscript(
-            "the path is a file whose name does not end in .jsonl",
-        ));
-    }
-    Ok(listed)
-}
-
-fn is_jsonl(path: &FilePath) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension == EXTENSION)
-}
-
-/// Whether this is the name of what a file manager or an archive tool leaves in a directory: Finder's
-/// note of how a folder is shown, the file written beside another for what the file system cannot
-/// carry, and Explorer's cache of pictures.
-fn is_system_file(name: &str) -> bool {
-    name == ".DS_Store" || name == "Thumbs.db" || name.starts_with("._")
-}
-
-/// Adds the records below `dir`. A symlink is neither a file nor a directory here.
-fn list_below(dir: &FilePath, listed: &mut Listed) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name().to_str().is_some_and(is_system_file) {
-            continue;
-        }
-        let path = entry.path();
-        let below = entry.file_type().and_then(|kind| {
-            if kind.is_dir() {
-                list_below(&path, listed)?;
-            } else if kind.is_file() && is_jsonl(&path) && !is_journal(&path) {
-                listed.files.push(path.clone());
-            }
-            Ok(())
-        });
-        if let Err(error) = below {
-            listed.unopened.push(Unopened::new(&path, &error));
-        }
-    }
-    Ok(())
-}
 
 // ---- one file -----------------------------------------------------------
 
@@ -575,21 +406,6 @@ impl Reading {
                 subagent.started_by(workflow.tool_call.clone());
                 subagent.is_under(Parent::Main);
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_files_of_a_file_manager_are_no_records() {
-        for name in [".DS_Store", "._ab", "._", "._session.jsonl", "Thumbs.db"] {
-            assert!(is_system_file(name), "{name}");
-        }
-        for name in ["session.jsonl", ".tmp-ab", "DS_Store", "thumbs.db", "_x"] {
-            assert!(!is_system_file(name), "{name}");
         }
     }
 }

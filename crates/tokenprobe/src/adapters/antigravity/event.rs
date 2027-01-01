@@ -45,10 +45,11 @@ use tokenprobe_core::domain::words::{
 };
 
 use crate::adapters::antigravity::provider::CLIENT;
+use crate::adapters::shared::read::Decoded;
+use crate::adapters::shared::unread;
 use crate::adapters::wire::otlp::{
     self, Attributes, Resource, UNSCANNABLE, keys, missing, time_of, twice,
 };
-use crate::adapters::wire::unread;
 
 /// The event of one response of a model.
 const RESPONSE_EVENT: &str = "antigravity.gen_ai.usage";
@@ -56,21 +57,6 @@ const RESPONSE_EVENT: &str = "antigravity.gen_ai.usage";
 const STEP_EVENT: &str = "antigravity.step.completed";
 /// The event of one tool call.
 const TOOL_EVENT: &str = "antigravity.tool.execution";
-
-/// What the events of a delivery told.
-#[derive(Debug, Default)]
-pub struct Heard {
-    /// For the use case that takes it in.
-    pub told: Told,
-    /// The events of a response or a step that do not say on which strand and go they are, or whose
-    /// the strand is; those of a step that does not say its number; and those of a tool call whose
-    /// tool name cannot be used, which ties the tool call all the same and names no tool.
-    pub unused_ways: u64,
-    /// Events of a response without its id.
-    pub without_id: u64,
-    /// Events of a tool call that tie nothing.
-    pub untied: u64,
-}
 
 keys! {
     EventName => "event.name",
@@ -152,9 +138,15 @@ impl Gathered {
 }
 
 /// Reads the resources of this client in one delivery, received at `at`.
-pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Heard {
+///
+/// Of the values that could not be used it counts ways alone: the events of a response or a step that
+/// do not say on which strand and go they are, or whose the strand is; those of a step that does not
+/// say its number; and those of a tool call whose tool name cannot be used, which ties the tool call
+/// all the same and names no tool. Without an id are events of a response, and untied events of a
+/// tool call.
+pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Decoded {
     let mut gathered = Gathered::default();
-    let mut heard = Heard::default();
+    let mut heard = Decoded::default();
     for record in resources.into_iter().flat_map(|resource| resource.records) {
         match read_record(&record) {
             Ok(Kind::Response(response)) => {
@@ -167,7 +159,7 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Heard {
                     let own = statement.session.clone();
                     gathered.strand(on.strand.clone()).is_known_as(own);
                 } else {
-                    heard.unused_ways += 1;
+                    heard.unused.ways += 1;
                 }
                 let held = gathered
                     .calls
@@ -181,7 +173,7 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Heard {
                 strand.is_of(root);
                 match step {
                     Some((number, go)) => strand.has_step(number, go),
-                    None => heard.unused_ways += 1,
+                    None => heard.unused.ways += 1,
                 }
             }
             Ok(Kind::Asked(asked)) => {
@@ -194,7 +186,7 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Heard {
                     unused_name,
                     token,
                 } = *asked;
-                heard.unused_ways += u64::from(unused_name);
+                heard.unused.ways += u64::from(unused_name);
                 let strand = gathered.strand(on.strand.clone());
                 strand.is_of(root);
                 strand.has_step(step, on.turn.clone());
@@ -207,7 +199,7 @@ pub(crate) fn decode(resources: Vec<Resource>, at: Moment) -> Heard {
             }
             Ok(Kind::Other) => {}
             Ok(Kind::WithoutId) => heard.without_id += 1,
-            Ok(Kind::UnplacedStep) => heard.unused_ways += 1,
+            Ok(Kind::UnplacedStep) => heard.unused.ways += 1,
             Ok(Kind::Untied) => heard.untied += 1,
             Err(why) => {
                 let input = unread::input(record.get().as_bytes(), &why, Path::Event, at);
@@ -365,7 +357,7 @@ mod tests {
         json!({ "timeUnixNano": "1900000000000000000", "attributes": attributes })
     }
 
-    fn heard(records: Vec<Value>) -> Heard {
+    fn heard(records: Vec<Value>) -> Decoded {
         let body = json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": records }] }] });
         let resources = otlp::resources(body.to_string().as_bytes()).expect("a delivery");
         decode(resources, Moment::at(1))
@@ -414,7 +406,7 @@ mod tests {
         );
         assert_eq!(heard.told.strands.len(), 1);
         assert_eq!(
-            (heard.unused_ways, heard.without_id, heard.untied),
+            (heard.unused.ways, heard.without_id, heard.untied),
             (0, 0, 0)
         );
     }
@@ -446,7 +438,7 @@ mod tests {
         assert_eq!((none.without_id, none.told.calls.len()), (1, 0));
         for key in ["antigravity.trajectory_id", "antigravity.execution_id"] {
             let heard = heard(vec![without(key)]);
-            assert_eq!((heard.unused_ways, heard.told.calls.len()), (1, 1), "{key}");
+            assert_eq!((heard.unused.ways, heard.told.calls.len()), (1, 1), "{key}");
             assert!(heard.told.strands.is_empty(), "{key}");
         }
     }
@@ -501,7 +493,7 @@ mod tests {
                 .values()
                 .map(|one| one.tool().is_some())
                 .collect();
-            (heard.unused_ways, heard.untied, tools)
+            (heard.unused.ways, heard.untied, tools)
         };
         assert_eq!(named(&[json!("run")]), (0, 0, vec![true]));
         assert_eq!(named(&[]), (0, 0, vec![false]));
@@ -528,7 +520,7 @@ mod tests {
             ("antigravity.step.index", json!(3)),
         ];
         let told = heard(vec![record(&step), record(&tool)]);
-        assert_eq!(told.unused_ways, 0);
+        assert_eq!(told.unused.ways, 0);
         let numbers: Vec<u64> = told.told.strands[0].every_step().keys().copied().collect();
         assert_eq!(numbers, [0, 3]);
 
@@ -540,7 +532,7 @@ mod tests {
                 .cloned()
                 .collect();
             let told = heard(vec![record(&left)]);
-            assert_eq!((told.unused_ways, told.told.strands.len()), (1, 1), "{key}");
+            assert_eq!((told.unused.ways, told.told.strands.len()), (1, 1), "{key}");
             assert!(told.told.strands[0].every_step().is_empty(), "{key}");
         }
     }

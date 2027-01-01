@@ -29,7 +29,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
-use crate::adapters::{Agent, Decoded, Unused, decode_logs};
+use crate::adapters::shared::read::{Decoded, Unused};
+use crate::adapters::{Agent, decode_logs};
 use crate::records::Records;
 use crate::store::{Received, Store};
 use axum::body::Bytes;

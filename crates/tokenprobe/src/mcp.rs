@@ -34,7 +34,8 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use crate::adapters::{self, Requested};
+use crate::adapters;
+use crate::adapters::shared::request::Requested;
 use crate::labelling::{LABEL, SERVER};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

@@ -127,8 +127,9 @@ use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::adapters::claude_code::repos::Repos;
-use crate::adapters::{Agent, FromHook, Hooked};
+use crate::adapters::shared::hook::FromHook;
+use crate::adapters::shared::repos::Repos;
+use crate::adapters::{Agent, Hooked};
 use crate::records;
 use crate::store::Store;
 use axum::Router;
@@ -564,7 +565,7 @@ fn of_records(followed: &follower::Tally, out: &mut impl Write) -> io::Result<()
         .into_iter()
         .chain(read.no_calls())
         .chain(read.left_out())
-        .chain(read.of_codex_alone());
+        .chain(read.beside.each());
     for (what, count) in all {
         writeln!(out, "  {what}: {count}")?;
     }
