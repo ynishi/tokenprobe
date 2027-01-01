@@ -77,7 +77,7 @@ pub mod ruling;
 #[require_contracts]
 pub mod seen;
 /// The calls and subagents of sessions that hang together, found by id.
-#[deps(words, told, label, call, subagent, seen, strand)]
+#[deps(words, told, evidence, label, call, subagent, seen, strand)]
 #[require_contracts]
 pub mod scope;
 /// The prompt a call served. It alone may read what a line of a subagent says of a prompt.

@@ -317,11 +317,12 @@ facts! {
         worktree: Option<String>,
         repo: Option<String>,
     }
-    /// The tool call that seems to have started a subagent.
+    /// A tool call that started a subagent and whose id is no record, with by what it is known.
     SeemsStartedBy = "seems_started_by" of Subagent {
         session: String,
         agent: String,
         tool_call: String,
+        known_by: Option<String>,
     }
     /// A tool call that sent a subagent a message.
     SentTo = "sent_to" of Subagent {
@@ -712,6 +713,7 @@ pub(crate) mod samples {
                     session: text("s"),
                     agent: text("a"),
                     tool_call: text("t"),
+                    known_by: some("put_together"),
                 },
                 None,
             ),

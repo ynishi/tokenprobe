@@ -3,7 +3,11 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::Value;
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::words::Purpose;
+
+use crate::adapters::shared::request::Requested;
 
 /// The provider of its calls, as the GenAI conventions name it.
 pub const PROVIDER: &str = "anthropic";
@@ -13,6 +17,17 @@ pub const CLIENT: &str = "claude_code";
 
 /// The member of `_meta` Claude Code puts the id of the tool call in.
 pub const TOOL_CALL: &str = "claudecode/toolUseId";
+
+/// What a request of Claude Code says of its tool call; none of one that has no such member, a
+/// `null` taken for none. The id is the one its records have.
+pub fn requested(meta: &Value) -> Option<Requested<'_>> {
+    Some(Requested {
+        member: TOOL_CALL,
+        id: meta.get(TOOL_CALL).filter(|id| !id.is_null())?,
+        within: None,
+        known_by: KnownBy::SameId,
+    })
+}
 
 /// What the events say of the type of every subagent they do not name.
 const NO_NAME: &str = "custom";

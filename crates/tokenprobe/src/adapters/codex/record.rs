@@ -30,6 +30,7 @@ use tokenprobe_core::domain::call::{
     Answers, AskedIn, Asker, Call, Client, Path, Run, Site, Source, Statement, Tokens, Unasked,
     Unread, WorkPlace,
 };
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{
     AgentId, AgentKey, AgentName, CallId, ClientName, Model, Moment, PromptId, ProviderName,
@@ -636,7 +637,7 @@ impl Reading {
                 subagents
                     .entry(key.clone())
                     .or_insert_with(|| Subagent::named(key))
-                    .started_by(tool_call.clone());
+                    .started_by(tool_call.clone(), KnownBy::SameId);
             }
         }
         Read {

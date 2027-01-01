@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Row};
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
 use tokenprobe_core::domain::words::{AgentId, AgentKey, PromptId, SessionId, ToolCallId, TurnId};
 use tokenprobe_core::ports::{RepositoryFailed, SubagentRepository};
@@ -44,8 +45,12 @@ pub(crate) fn each_fact(
 ) -> Result<(), Fault> {
     let key = subagent.key();
     give(named(key))?;
-    for tool_call in subagent.every_starter().each() {
-        give(started_by(key, tool_call))?;
+    for (tool_call, known) in subagent.every_starter() {
+        // An older program takes `started_by` for a record, so what is none is kept apart from it.
+        give(match known {
+            KnownBy::SameId => started_by(key, tool_call),
+            KnownBy::PutTogether | KnownBy::OutOfText => seems_started_by(key, tool_call, known),
+        })?;
     }
     for parent in subagent.every_parent().each() {
         give(is_under(key, parent))?;
@@ -58,21 +63,36 @@ pub(crate) fn each_fact(
             give(given_in(key, turn, in_turn))?;
         }
     }
-    for tool_call in subagent.every_seeming_starter().each() {
-        give(seems_started_by(key, tool_call))?;
-    }
     for tool_call in subagent.every_message() {
         give(sent_to(key, tool_call))?;
     }
     Ok(())
 }
 
-fn seems_started_by(key: &AgentKey, tool_call: &ToolCallId) -> Fact {
+fn seems_started_by(key: &AgentKey, tool_call: &ToolCallId, known: KnownBy) -> Fact {
     Fact::SeemsStartedBy {
         session: key.session.to_string(),
         agent: key.agent.to_string(),
         tool_call: tool_call.to_string(),
+        known_by: Some(known.word().to_string()),
     }
+}
+
+/// By what the id of a tool call that is kept apart from the records is known. One that says
+/// nothing, as an older program kept it, or says it in a word that is not known, as a newer one can,
+/// is taken to be out of a text: an estimate, and no reason to stop.
+fn known_by(word: Option<&str>) -> KnownBy {
+    word.and_then(KnownBy::of_word)
+        .unwrap_or(KnownBy::OutOfText)
+}
+
+/// Whether the fact says by what an id is known in a word this program does not know. It is read all
+/// the same, as the less sure thing it can be.
+pub(crate) fn has_a_word_that_is_not_known(fact: &Fact) -> bool {
+    matches!(
+        fact,
+        Fact::SeemsStartedBy { known_by: Some(word), .. } if KnownBy::of_word(word).is_none()
+    )
 }
 
 fn sent_to(key: &AgentKey, tool_call: &ToolCallId) -> Fact {
@@ -133,7 +153,8 @@ type Tell = fn(&mut Subagent, &Row) -> Result<(), Fault>;
 const TABLES: [(&str, Tell); 7] = [
     ("agent FROM subagent", |_, _| Ok(())),
     ("tool_call FROM started_by", |subagent, row| {
-        subagent.started_by(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
+        let tool_call = word(row.get::<_, String>(2)?, ToolCallId::kept)?;
+        subagent.started_by(tool_call, KnownBy::SameId);
         Ok(())
     }),
     ("parent FROM is_under", |subagent, row| {
@@ -150,10 +171,15 @@ const TABLES: [(&str, Tell); 7] = [
         subagent.was_given(turn, word(row.get::<_, String>(3)?, TurnId::kept)?);
         Ok(())
     }),
-    ("tool_call FROM seems_started_by", |subagent, row| {
-        subagent.seems_started_by(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
-        Ok(())
-    }),
+    (
+        "tool_call, known_by FROM seems_started_by",
+        |subagent, row| {
+            let tool_call = word(row.get::<_, String>(2)?, ToolCallId::kept)?;
+            let known = row.get::<_, Option<String>>(3)?;
+            subagent.started_by(tool_call, known_by(known.as_deref()));
+            Ok(())
+        },
+    ),
     ("tool_call FROM sent_to", |subagent, row| {
         subagent.was_sent(word(row.get::<_, String>(2)?, ToolCallId::kept)?);
         Ok(())

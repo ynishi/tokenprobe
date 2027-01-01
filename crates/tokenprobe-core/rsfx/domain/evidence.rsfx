@@ -2,13 +2,34 @@
 
 use super::words::{Moment, Writer};
 
-/// How sure something is, the surer first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Strength {
-    /// It was taken while the work happened.
-    Record,
-    /// It was given, or worked out, afterwards.
-    Estimate,
+/// A kind whose values each have a word. The values, their words and the list of them come from one
+/// declaration, so a value that is added is read back by its word.
+macro_rules! listed {
+    ($(#[$of:meta])* $kind:ident { $($(#[$each:meta])* $name:ident => $word:literal,)* }) => {
+        $(#[$of])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum $kind { $($(#[$each])* $name,)* }
+
+        impl $kind {
+            /// Every one, in the order declared.
+            pub const ALL: &'static [$kind] = &[$($kind::$name,)*];
+
+            /// Its word, wherever it is written.
+            pub fn word(self) -> &'static str {
+                match self { $($kind::$name => $word,)* }
+            }
+        }
+    };
+}
+
+listed! {
+    /// How sure something is, the surer first.
+    Strength {
+        /// It was taken while the work happened.
+        Record => "record",
+        /// It was given, or worked out, afterwards.
+        Estimate => "estimate",
+    }
 }
 
 impl Strength {
@@ -20,19 +41,91 @@ impl Strength {
         self.max(way)
     }
 
-    /// Its word, wherever it is written.
-    #[no_contract = "a word for each"]
-    pub fn word(self) -> &'static str {
-        match self {
-            Strength::Record => "record",
-            Strength::Estimate => "estimate",
-        }
-    }
-
     /// The strength of a word.
     pub fn of_word(word: &str) -> Option<Strength>
         ensures result.is_none_or(|strength| strength.word() == word)
-    { [Strength::Record, Strength::Estimate].into_iter().find(|strength| strength.word() == word) }
+    { Strength::ALL.iter().copied().find(|strength| strength.word() == word) }
+}
+
+listed! {
+    /// By what an id is known, as the adapter that read it says. It says nothing of how sure that is.
+    KnownBy {
+        /// The provider wrote it as a value, and two of its outputs have it alike.
+        SameId => "same_id",
+        /// tokenprobe made it out of parts, as the client seems to.
+        PutTogether => "put_together",
+        /// It was taken out of a text.
+        OutOfText => "out_of_text",
+    }
+}
+
+impl KnownBy {
+    /// How sure what is known this way is: the one rule of it (REQ-49).
+    pub fn strength(self) -> Strength
+        ensures (result == Strength::Record) == (self == KnownBy::SameId)
+    {
+        match self {
+            KnownBy::SameId => Strength::Record,
+            KnownBy::PutTogether | KnownBy::OutOfText => Strength::Estimate,
+        }
+    }
+
+    /// The way of knowing of a word.
+    pub fn of_word(word: &str) -> Option<KnownBy>
+        ensures result.is_none_or(|known| known.word() == word)
+    { KnownBy::ALL.iter().copied().find(|known| known.word() == word) }
+}
+
+/// What a label rests on, declared as `listed!` does for the ones that name no id. Those by an id
+/// are listed by `KnownBy`.
+macro_rules! warrants {
+    ($($(#[$each:meta])* $name:ident => $word:literal,)*) => {
+        /// What a label rests on.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Warrant {
+            $($(#[$each])* $name,)*
+            /// It was given with a tool call, whose id is known so.
+            ById(KnownBy),
+        }
+
+        impl Warrant {
+            /// Every one: those that name no id, then one for each way an id is known.
+            pub fn all() -> impl Iterator<Item = Warrant> {
+                let by_id = KnownBy::ALL.iter().copied().map(Warrant::ById);
+                [$(Warrant::$name,)*].into_iter().chain(by_id)
+            }
+
+            /// Its word, wherever it is written: of an id, that of how it is known.
+            pub fn word(self) -> &'static str {
+                match self { $(Warrant::$name => $word,)* Warrant::ById(known) => known.word() }
+            }
+        }
+    };
+}
+
+warrants! {
+    /// Whoever gave it named the subject, while the work went on.
+    AtWork => "at_work",
+    /// The same, afterwards.
+    Afterwards => "afterwards",
+}
+
+impl Warrant {
+    /// How sure a label that rests on this is.
+    pub fn strength(self) -> Strength
+        ensures (result == Strength::Record) == matches!(self, Warrant::AtWork | Warrant::ById(KnownBy::SameId))
+    {
+        match self {
+            Warrant::AtWork => Strength::Record,
+            Warrant::Afterwards => Strength::Estimate,
+            Warrant::ById(known) => known.strength(),
+        }
+    }
+
+    /// The warrant of a word.
+    pub fn of_word(word: &str) -> Option<Warrant>
+        ensures result.is_none_or(|warrant| warrant.word() == word)
+    { Warrant::all().find(|warrant| warrant.word() == word) }
 }
 
 /// What every label carries: it cannot be made without it.
@@ -40,9 +133,16 @@ impl Strength {
 pub struct Evidence {
     pub by: Writer,
     pub at: Moment,
-    pub strength: Strength,
+    pub warrant: Warrant,
     /// It was given afterwards to put an account right, and not as a guess at one.
     pub corrects: bool,
+}
+
+impl Evidence {
+    /// How sure the label is, by what it rests on.
+    pub fn strength(&self) -> Strength
+        ensures result == self.warrant.strength()
+    { self.warrant.strength() }
 }
 
 #[cfg(test)]
@@ -51,9 +151,34 @@ mod tests {
 
     #[test]
     fn a_word_is_read_back_as_the_strength_it_was_written_for() {
-        for strength in [Strength::Record, Strength::Estimate] {
+        for &strength in Strength::ALL {
             assert_eq!(Strength::of_word(strength.word()), Some(strength));
         }
         assert_eq!(Strength::of_word("sure"), None);
+    }
+
+    /// REQ-49: an id the provider wrote as a value is a record, and any other way of knowing one is
+    /// an estimate.
+    #[test]
+    fn an_id_is_as_sure_as_the_way_it_is_known() {
+        let (record, estimate) = (Strength::Record, Strength::Estimate);
+        for &known in KnownBy::ALL {
+            let sure = match known {
+                KnownBy::SameId => record,
+                KnownBy::PutTogether | KnownBy::OutOfText => estimate,
+            };
+            assert_eq!(known.strength(), sure, "{known:?}");
+            assert_eq!(Warrant::ById(known).strength(), sure, "{known:?}");
+            assert_eq!(KnownBy::of_word(known.word()), Some(known));
+        }
+        assert_eq!((Warrant::AtWork.strength(), Warrant::Afterwards.strength()), (record, estimate));
+    }
+
+    #[test]
+    fn a_word_is_read_back_as_the_warrant_it_was_written_for() {
+        for warrant in Warrant::all() {
+            assert_eq!(Warrant::of_word(warrant.word()), Some(warrant));
+        }
+        assert_eq!((Warrant::of_word("record"), KnownBy::of_word("at_work")), (None, None));
     }
 }

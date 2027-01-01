@@ -12,6 +12,7 @@ use tokenprobe_core::domain::call::{
     Answers, AskedIn, AskedOn, Asker, Call, Client, How, Notice, OnStrand, Run, Site, Statement,
     Unasked, WorkPlace,
 };
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::scope::Family;
 use tokenprobe_core::domain::strand::Strand;
 use tokenprobe_core::domain::subagent::{Parent, Subagent};
@@ -85,7 +86,7 @@ fn told_by_the_client() -> Told {
     command.worked_on(place.unwrap());
     let mut subagent = Subagent::named(key("k", "ka"));
     subagent.is_under(Parent::Main);
-    subagent.started_by(tool("start"));
+    subagent.started_by(tool("start"), KnownBy::SameId);
     subagent.was_given(turn("ka1"), turn("kp"));
     Told {
         calls: vec![main, sub],

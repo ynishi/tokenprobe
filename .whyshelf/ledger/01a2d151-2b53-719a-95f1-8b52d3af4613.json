@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1798808087166,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef64c2c942198597d92fa518abc9e131837a90c9",
+      "hash": "sha256:b3888924f404ac9e9375bd5ccda650fc7f127438458a0414d9ac8c8facb026da",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2318a-3c40-77c8-8dbf-9ac46b758ef2"
+    }
+  ],
+  "id": "01a2d151-2b53-719a-95f1-8b52d3af4613",
+  "kind": "decision",
+  "ran_by": "claude",
+  "reason": "Issue #272. The same text, approved once more at a commit of main: the approval before named a commit of the branch, which main does not have after the squash",
+  "revision": "264e161b6cf44e3e147ef9e5e1680f3c05c2e183",
+  "seen": "sha256:98022408cf9e7e07297fb52aaf2000bc0d7b2cc3cb03a1c9a2a74c45be7229dd",
+  "seen_address": "56107dd534c00c8bc05a4fb09e62f9419d7b6bc6",
+  "subject": "01a2d09e-e402-72ae-bf28-77d315d302fc",
+  "v": 1,
+  "verb": "approve"
+}

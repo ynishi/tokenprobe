@@ -12,7 +12,7 @@ use tokenprobe_core::domain::call::{
     ToolUse, Unasked, Unread,
 };
 use tokenprobe_core::domain::chart::{Change, Chart, ChartRefused, InUse};
-use tokenprobe_core::domain::evidence::Strength;
+use tokenprobe_core::domain::evidence::{KnownBy, Strength, Warrant};
 use tokenprobe_core::domain::group::Group;
 use tokenprobe_core::domain::label::{Batch, Label, LabelSet, Placed, Subject};
 use tokenprobe_core::domain::price::{Draft, LIST, Price, PriceTable, Priced, Rates, Sound};
@@ -528,7 +528,7 @@ impl Ledger {
             ids,
             ..
         } = self;
-        label::give(wanted, me(), Strength::Record, &Noon, charts, ids, labels)
+        label::give(wanted, me(), Warrant::AtWork, &Noon, charts, ids, labels)
     }
 
     fn change(&mut self, asked: chart::Asked) -> Result<bool, Stopped> {
@@ -754,7 +754,7 @@ fn an_estimate_that_does_not_hold_is_kept_and_counted() {
             ids,
             ..
         } = ledger;
-        let estimate = Strength::Estimate;
+        let estimate = Warrant::Afterwards;
         let given = label::give(wanted, me(), estimate, &Noon, charts, ids, labels).unwrap();
         (given.new, given.outweighed)
     };
@@ -871,7 +871,7 @@ fn the_labels_of_tool_calls_that_came_before_are_not_read_to_give_one() {
             ..
         } = ledger;
         let clock = At(Moment::at(now));
-        label::give(wanted, me(), Strength::Record, &clock, charts, ids, labels).unwrap()
+        label::give(wanted, me(), Warrant::AtWork, &clock, charts, ids, labels).unwrap()
     };
     let on = || Subject::Prompt(prompt("p"));
     for number in 0..50 {
@@ -1478,12 +1478,12 @@ fn two_names() -> [String; 2] {
 }
 
 /// An account given for a tool call by the id the client knows it by.
-fn label_by(ledger: &mut Ledger, name_of_tool: &str, account: String, strength: Strength) {
+fn label_by(ledger: &mut Ledger, name_of_tool: &str, account: String, warrant: Warrant) {
     let on = Subject::MadeWith(tool(name_of_tool));
-    give_at(ledger, on, account, strength);
+    give_at(ledger, on, account, warrant);
 }
 
-fn give_at(ledger: &mut Ledger, on: Subject, account: String, strength: Strength) {
+fn give_at(ledger: &mut Ledger, on: Subject, account: String, warrant: Warrant) {
     let Ledger {
         charts,
         labels,
@@ -1491,7 +1491,7 @@ fn give_at(ledger: &mut Ledger, on: Subject, account: String, strength: Strength
         ..
     } = ledger;
     let asked = wanted(on, AccountAsked::Name(account));
-    label::give(asked, me(), strength, &Noon, charts, ids, labels).unwrap();
+    label::give(asked, me(), warrant, &Noon, charts, ids, labels).unwrap();
 }
 
 /// The events in one delivery or each in its own, in either order, come to the same rows.
@@ -1565,7 +1565,12 @@ fn a_call_without_a_strand_or_with_two_that_differ_says_why() {
 #[test]
 fn a_tool_call_of_a_strand_that_does_not_stand_keeps_its_tool_and_its_label_waits() {
     let mut ledger = ledger_of([used("x", "k1:1", "k1", "e1", "r")]);
-    label_by(&mut ledger, "k1:1", name(), Strength::Estimate);
+    label_by(
+        &mut ledger,
+        "k1:1",
+        name(),
+        Warrant::ById(KnownBy::PutTogether),
+    );
     let out = ledger.write();
     let row = tool_rows(&out)["x"];
     let AskedBy::Unplaced {
@@ -1626,7 +1631,12 @@ fn a_label_of_a_request_that_names_a_subagent_waits_only_where_the_strand_says_a
         let mut ledger = ledger_of(one_and_a_child().into_iter().chain(tool_events));
         let in_child = Placed::InAgent(AgentId::new("c").unwrap());
         label::placed(tool("k1:1"), in_child, &mut ledger.labels).unwrap();
-        label_by(&mut ledger, "k1:1", name(), Strength::Estimate);
+        label_by(
+            &mut ledger,
+            "k1:1",
+            name(),
+            Warrant::ById(KnownBy::PutTogether),
+        );
         let out = ledger.write();
         let calls = call_rows(&out);
         let has = |call: &str| account_of(calls[call]).is_some();
@@ -1653,7 +1663,12 @@ fn a_label_means_the_tool_call_that_has_the_id_before_one_known_by_it() {
     let of_child = used("k0:1", "another-name", "k1", "e1", "r");
     let of_session = used("x", "k0:1", "k0", "e0", "r");
     let mut ledger = ledger_of([a, b, c, d, of_child, of_session]);
-    label_by(&mut ledger, "k0:1", name(), Strength::Estimate);
+    label_by(
+        &mut ledger,
+        "k0:1",
+        name(),
+        Warrant::ById(KnownBy::PutTogether),
+    );
     let out = ledger.write();
     let calls = call_rows(&out);
     assert_eq!(account_of(calls["sub"]), Some(name().as_str()));
@@ -1699,7 +1714,7 @@ fn the_strands_of_one_session_are_one_family() {
         &mut ledger,
         Subject::Session(session("r")),
         name(),
-        Strength::Record,
+        Warrant::AtWork,
     );
     let out = ledger.write();
     let calls = call_rows(&out);
@@ -1715,7 +1730,12 @@ fn the_strands_of_one_session_are_one_family() {
 fn a_label_given_with_another_name_of_a_tool_call_reaches_when_one_has_it() {
     let [a, b, c, d] = one_and_a_child();
     let mut ledger = ledger_of([a, b, c, d, used("x", "k0:1", "k0", "e0", "r")]);
-    label_by(&mut ledger, "k0:1", name(), Strength::Estimate);
+    label_by(
+        &mut ledger,
+        "k0:1",
+        name(),
+        Warrant::ById(KnownBy::PutTogether),
+    );
     let out = ledger.write();
     let row = call_rows(&out)["main"];
     let Account::Given { source, .. } = &row.marks.placed else {
@@ -1741,7 +1761,12 @@ fn a_label_reaches_the_go_of_the_session_or_all_of_the_subagent() {
     let mut ledger = ledger_of(one_and_a_child());
     tell(&mut ledger, usage("more", "r", Some(on("k0", "e0"))));
     tell(&mut ledger, usage("later", "r", Some(on("k0", "e9"))));
-    label_by(&mut ledger, "k0:1", first.clone(), Strength::Estimate);
+    label_by(
+        &mut ledger,
+        "k0:1",
+        first.clone(),
+        Warrant::ById(KnownBy::PutTogether),
+    );
     // It waits until the event of the tool call comes.
     assert_eq!(ledger.write().ended.unwrap().labels_waiting, 1);
     tell(&mut ledger, used("x", "k0:1", "k0", "e0", "r"));
@@ -1755,7 +1780,12 @@ fn a_label_reaches_the_go_of_the_session_or_all_of_the_subagent() {
     // The label of a subagent: all calls of the subagent, in every go of it.
     tell(&mut ledger, usage("sub2", "c", Some(on("k1", "e8"))));
     tell(&mut ledger, used("y", "k1:1", "k1", "e1", "r"));
-    label_by(&mut ledger, "k1:1", second.clone(), Strength::Estimate);
+    label_by(
+        &mut ledger,
+        "k1:1",
+        second.clone(),
+        Warrant::ById(KnownBy::PutTogether),
+    );
     let out = ledger.write();
     let calls = call_rows(&out);
     assert_eq!(account_of(calls["sub"]), Some(second.as_str()));
@@ -1764,7 +1794,7 @@ fn a_label_reaches_the_go_of_the_session_or_all_of_the_subagent() {
 
     // One stated on the subagent, as the session itself gives it by name, holds over its estimate.
     let agent = Subject::Agent(AgentId::new("c").unwrap());
-    give_at(&mut ledger, agent, first.clone(), Strength::Record);
+    give_at(&mut ledger, agent, first.clone(), Warrant::AtWork);
     let out = ledger.write();
     assert_eq!(account_of(call_rows(&out)["sub"]), Some(first.as_str()));
 }
@@ -1775,9 +1805,14 @@ fn an_account_stated_on_the_session_holds_over_the_label_of_a_tool_call() {
     let [first, second] = two_names();
     let [a, b, c, d] = one_and_a_child();
     let mut ledger = ledger_of([a, b, c, d, used("x", "k0:1", "k0", "e0", "r")]);
-    label_by(&mut ledger, "k0:1", first, Strength::Estimate);
+    label_by(
+        &mut ledger,
+        "k0:1",
+        first,
+        Warrant::ById(KnownBy::PutTogether),
+    );
     let on = Subject::Session(session("r"));
-    give_at(&mut ledger, on, second.clone(), Strength::Record);
+    give_at(&mut ledger, on, second.clone(), Warrant::AtWork);
     let out = ledger.write();
     assert_eq!(account_of(call_rows(&out)["main"]), Some(second.as_str()));
 }

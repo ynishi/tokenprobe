@@ -585,13 +585,34 @@ pub mod domain {
 
         use super::words::{Moment, Writer};
 
-        /// How sure something is, the surer first.
+        /// A kind whose values each have a word. The values, their words and the list of them come from one
+        /// declaration, so a value that is added is read back by its word.
+        macro_rules! listed {
+    ($(#[$of:meta])* $kind:ident { $($(#[$each:meta])* $name:ident => $word:literal,)* }) => {
+        $(#[$of])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        pub enum Strength {
-            /// It was taken while the work happened.
-            Record,
-            /// It was given, or worked out, afterwards.
-            Estimate,
+        pub enum $kind { $($(#[$each])* $name,)* }
+
+        impl $kind {
+            /// Every one, in the order declared.
+            pub const ALL: &'static [$kind] = &[$($kind::$name,)*];
+
+            /// Its word, wherever it is written.
+            pub fn word(self) -> &'static str {
+                match self { $($kind::$name => $word,)* }
+            }
+        }
+    };
+}
+
+        listed! {
+            /// How sure something is, the surer first.
+            Strength {
+                /// It was taken while the work happened.
+                Record => "record",
+                /// It was given, or worked out, afterwards.
+                Estimate => "estimate",
+            }
         }
 
         impl Strength {
@@ -624,14 +645,6 @@ pub mod domain {
                 self.max(way)
             }
 
-            /// Its word, wherever it is written.
-            pub fn word(self) -> &'static str {
-                match self {
-                    Strength::Record => "record",
-                    Strength::Estimate => "estimate",
-                }
-            }
-
             /// The strength of a word.
             pub fn of_word(word: &str) -> Option<Strength> {
                 #[allow(clippy::let_unit_value)]
@@ -648,9 +661,154 @@ pub mod domain {
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_of_word(word: &str) -> Option<Strength> {
-                [Strength::Record, Strength::Estimate]
-                    .into_iter()
+                Strength::ALL
+                    .iter()
+                    .copied()
                     .find(|strength| strength.word() == word)
+            }
+        }
+
+        listed! {
+            /// By what an id is known, as the adapter that read it says. It says nothing of how sure that is.
+            KnownBy {
+                /// The provider wrote it as a value, and two of its outputs have it alike.
+                SameId => "same_id",
+                /// tokenprobe made it out of parts, as the client seems to.
+                PutTogether => "put_together",
+                /// It was taken out of a text.
+                OutOfText => "out_of_text",
+            }
+        }
+
+        impl KnownBy {
+            /// How sure what is known this way is: the one rule of it (REQ-49).
+            pub fn strength(self) -> Strength {
+                #[cfg(debug_assertions)]
+                let __rsfx_self = self.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_strength();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        (result == Strength::Record) == (__rsfx_self == KnownBy::SameId),
+                        "{}",
+                        "rsfx ensures failed: (result == Strength::Record) == (self == KnownBy::SameId)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_strength(self) -> Strength {
+                match self {
+                    KnownBy::SameId => Strength::Record,
+                    KnownBy::PutTogether | KnownBy::OutOfText => Strength::Estimate,
+                }
+            }
+
+            /// The way of knowing of a word.
+            pub fn of_word(word: &str) -> Option<KnownBy> {
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of_word(word);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_none_or(|known| known.word() == word),
+                        "{}",
+                        "rsfx ensures failed: result.is_none_or(|known| known.word() == word)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of_word(word: &str) -> Option<KnownBy> {
+                KnownBy::ALL
+                    .iter()
+                    .copied()
+                    .find(|known| known.word() == word)
+            }
+        }
+
+        /// What a label rests on, declared as `listed!` does for the ones that name no id. Those by an id
+        /// are listed by `KnownBy`.
+        macro_rules! warrants {
+    ($($(#[$each:meta])* $name:ident => $word:literal,)*) => {
+        /// What a label rests on.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Warrant {
+            $($(#[$each])* $name,)*
+            /// It was given with a tool call, whose id is known so.
+            ById(KnownBy),
+        }
+
+        impl Warrant {
+            /// Every one: those that name no id, then one for each way an id is known.
+            pub fn all() -> impl Iterator<Item = Warrant> {
+                let by_id = KnownBy::ALL.iter().copied().map(Warrant::ById);
+                [$(Warrant::$name,)*].into_iter().chain(by_id)
+            }
+
+            /// Its word, wherever it is written: of an id, that of how it is known.
+            pub fn word(self) -> &'static str {
+                match self { $(Warrant::$name => $word,)* Warrant::ById(known) => known.word() }
+            }
+        }
+    };
+}
+
+        warrants! {
+            /// Whoever gave it named the subject, while the work went on.
+            AtWork => "at_work",
+            /// The same, afterwards.
+            Afterwards => "afterwards",
+        }
+
+        impl Warrant {
+            /// How sure a label that rests on this is.
+            pub fn strength(self) -> Strength {
+                #[cfg(debug_assertions)]
+                let __rsfx_self = self.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_strength();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        (result == Strength::Record)
+                            == matches!(
+                                __rsfx_self,
+                                Warrant::AtWork | Warrant::ById(KnownBy::SameId)
+                            ),
+                        "{}",
+                        "rsfx ensures failed: (result == Strength::Record) == matches!(self, Warrant::AtWork | Warrant::ById(KnownBy::SameId))"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_strength(self) -> Strength {
+                match self {
+                    Warrant::AtWork => Strength::Record,
+                    Warrant::Afterwards => Strength::Estimate,
+                    Warrant::ById(known) => known.strength(),
+                }
+            }
+
+            /// The warrant of a word.
+            pub fn of_word(word: &str) -> Option<Warrant> {
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_of_word(word);
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result.is_none_or(|warrant| warrant.word() == word),
+                        "{}",
+                        "rsfx ensures failed: result.is_none_or(|warrant| warrant.word() == word)"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_of_word(word: &str) -> Option<Warrant> {
+                Warrant::all().find(|warrant| warrant.word() == word)
             }
         }
 
@@ -659,9 +817,30 @@ pub mod domain {
         pub struct Evidence {
             pub by: Writer,
             pub at: Moment,
-            pub strength: Strength,
+            pub warrant: Warrant,
             /// It was given afterwards to put an account right, and not as a guess at one.
             pub corrects: bool,
+        }
+
+        impl Evidence {
+            /// How sure the label is, by what it rests on.
+            pub fn strength(&self) -> Strength {
+                #[allow(clippy::let_unit_value)]
+                let result = self.__rsfx_body_strength();
+                #[cfg(debug_assertions)]
+                {
+                    assert!(
+                        result == self.warrant.strength(),
+                        "{}",
+                        "rsfx ensures failed: result == self.warrant.strength()"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_strength(&self) -> Strength {
+                self.warrant.strength()
+            }
         }
 
         #[cfg(test)]
@@ -670,10 +849,41 @@ pub mod domain {
 
             #[test]
             fn a_word_is_read_back_as_the_strength_it_was_written_for() {
-                for strength in [Strength::Record, Strength::Estimate] {
+                for &strength in Strength::ALL {
                     assert_eq!(Strength::of_word(strength.word()), Some(strength));
                 }
                 assert_eq!(Strength::of_word("sure"), None);
+            }
+
+            /// REQ-49: an id the provider wrote as a value is a record, and any other way of knowing one is
+            /// an estimate.
+            #[test]
+            fn an_id_is_as_sure_as_the_way_it_is_known() {
+                let (record, estimate) = (Strength::Record, Strength::Estimate);
+                for &known in KnownBy::ALL {
+                    let sure = match known {
+                        KnownBy::SameId => record,
+                        KnownBy::PutTogether | KnownBy::OutOfText => estimate,
+                    };
+                    assert_eq!(known.strength(), sure, "{known:?}");
+                    assert_eq!(Warrant::ById(known).strength(), sure, "{known:?}");
+                    assert_eq!(KnownBy::of_word(known.word()), Some(known));
+                }
+                assert_eq!(
+                    (Warrant::AtWork.strength(), Warrant::Afterwards.strength()),
+                    (record, estimate)
+                );
+            }
+
+            #[test]
+            fn a_word_is_read_back_as_the_warrant_it_was_written_for() {
+                for warrant in Warrant::all() {
+                    assert_eq!(Warrant::of_word(warrant.word()), Some(warrant));
+                }
+                assert_eq!(
+                    (Warrant::of_word("record"), KnownBy::of_word("at_work")),
+                    (None, None)
+                );
             }
         }
     }
@@ -2888,6 +3098,9 @@ pub mod domain {
 
         use super::evidence::{Evidence, Strength};
 
+        #[cfg(test)]
+        use super::evidence::Warrant;
+
         use super::tag::Tag;
 
         use super::told::Told;
@@ -3151,7 +3364,7 @@ pub mod domain {
         impl Rank {
             /// Of a label of this slot that rests on this.
             fn of(slot: Slot, evidence: &Evidence) -> Rank {
-                let grade = match (&slot, evidence.strength) {
+                let grade = match (&slot, evidence.strength()) {
                     (Slot::Account, Strength::Estimate) if !evidence.corrects => Grade::Estimated,
                     (Slot::Account | Slot::Tag(_), Strength::Record | Strength::Estimate) => {
                         Grade::Stated
@@ -3669,7 +3882,7 @@ pub mod domain {
                     last.says == says
                         && (takes_back
                             || last.evidence.by == evidence.by
-                                && evidence.strength >= last.evidence.strength)
+                                && evidence.strength() >= last.evidence.strength())
                 };
                 let mut over = self
                     .last
@@ -3842,16 +4055,16 @@ pub mod domain {
                         Asked::Tag(tag)
                     };
                     // What it says, when and how sure it is are read out of the two numbers apart.
-                    let strength = if at / 4 % 3 == 0 {
-                        Strength::Record
+                    let warrant = if at / 4 % 3 == 0 {
+                        Warrant::AtWork
                     } else {
-                        Strength::Estimate
+                        Warrant::Afterwards
                     };
                     let corrects = at / 4 % 3 == 1;
                     let evidence = Evidence {
                         by: Writer::known("me"),
                         at: Moment::at(i64::from(at % 4)),
-                        strength,
+                        warrant,
                         corrects,
                     };
                     all.extend(set.give(LabelId::of(number as u128), asked, evidence));
@@ -3932,11 +4145,16 @@ pub mod domain {
                 }
             }
 
+            /// What a label that names its subject rests on when it is this sure.
             fn evidence(by: &'static str, strength: Strength) -> Evidence {
+                let warrant = match strength {
+                    Strength::Record => Warrant::AtWork,
+                    Strength::Estimate => Warrant::Afterwards,
+                };
                 Evidence {
                     by: Writer::known(by),
                     at: Moment::at(0),
-                    strength,
+                    warrant,
                     corrects: false,
                 }
             }
@@ -4533,7 +4751,8 @@ pub mod domain {
             pub how: Option<How>,
         }
 
-        /// That a notice about a tool call began the prompt this call was made in.
+        /// That a notice about a tool call began the prompt this call was made in. It takes an id that was
+        /// taken out of a text alone: `route` says how sure what goes on from it is by that.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub struct Notice {
             pub session: SessionId,
@@ -6700,12 +6919,13 @@ pub mod domain {
         //! - What two say differently of its start is not chosen between.
         //! - What is not told is not held: a record that names no starting tool call disputes none, and one that
         //!   does not say in which go of another run an instruction was given disputes none that does.
-        //! - What is read out of a form no one promises is held apart from what a record says. It names the
-        //!   starting tool call only where no record does, and what comes of it is an estimate.
+        //! - Each tool call that is said to have started it is held with every way its id was known
+        //!   ([`KnownBy`]). One known so that it is an estimate names the start only where none names it as a
+        //!   record, and what comes of it is an estimate. One tool call that is known in two ways is one.
 
         use std::collections::{BTreeMap, BTreeSet};
 
-        use super::evidence::Strength;
+        use super::evidence::{KnownBy, Strength};
 
         use super::told::{Told, Unsure};
 
@@ -6725,13 +6945,12 @@ pub mod domain {
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct Subagent {
             key: AgentKey,
-            by: Told<ToolCallId>,
+            /// The tool calls that are said to have started it, each with every way its id was known.
+            by: BTreeMap<ToolCallId, BTreeSet<KnownBy>>,
             under: Told<Parent>,
             began: Told<PromptId>,
             /// Of each go of it, the go of a run in which its instruction was given.
             given: BTreeMap<TurnId, Told<TurnId>>,
-            /// The tool calls that only seem to have started it.
-            seems_by: Told<ToolCallId>,
             /// The tool calls that sent it a message, as a hook tells it.
             messages: BTreeSet<ToolCallId>,
         }
@@ -6744,17 +6963,17 @@ pub mod domain {
                 #[cfg(debug_assertions)]
                 {
                     assert!(
-                        result.by.agreed().is_none()
+                        result.by.is_empty()
                             && result.under.agreed().is_none()
                             && result.began.agreed().is_none()
                             && result.given.is_empty(),
                         "{}",
-                        "rsfx ensures failed: result.by.agreed().is_none() && result.under.agreed().is_none() && result.began.agreed().is_none() && result.given.is_empty()"
+                        "rsfx ensures failed: result.by.is_empty() && result.under.agreed().is_none() && result.began.agreed().is_none() && result.given.is_empty()"
                     );
                     assert!(
-                        result.seems_by.agreed().is_none() && result.messages.is_empty(),
+                        result.messages.is_empty(),
                         "{}",
-                        "rsfx ensures failed: result.seems_by.agreed().is_none() && result.messages.is_empty()"
+                        "rsfx ensures failed: result.messages.is_empty()"
                     );
                 }
                 result
@@ -6763,19 +6982,18 @@ pub mod domain {
             fn __rsfx_body_named(key: AgentKey) -> Subagent {
                 Subagent {
                     key,
-                    by: Told::default(),
+                    by: BTreeMap::new(),
                     under: Told::default(),
                     began: Told::default(),
                     given: BTreeMap::new(),
-                    seems_by: Told::default(),
                     messages: BTreeSet::new(),
                 }
             }
 
-            /// A record names the tool call that started it.
-            pub fn started_by(&mut self, tool_call: ToolCallId) {
+            /// An adapter names the tool call that started it, and by what it knows the id.
+            pub fn started_by(&mut self, tool_call: ToolCallId, known: KnownBy) {
                 #[allow(clippy::let_unit_value)]
-                let result = self.__rsfx_body_started_by(tool_call);
+                let result = self.__rsfx_body_started_by(tool_call, known);
                 #[cfg(debug_assertions)]
                 {
                     assert!(
@@ -6787,30 +7005,12 @@ pub mod domain {
                 result
             }
             #[allow(dead_code, clippy::all)]
-            fn __rsfx_body_started_by(&mut self, tool_call: ToolCallId) {
-                self.by.say(tool_call);
-            }
-
-            /// What is read out of a form no one promises names the tool call that started it.
-            pub fn seems_started_by(&mut self, tool_call: ToolCallId) {
-                #[allow(clippy::let_unit_value)]
-                let result = self.__rsfx_body_seems_started_by(tool_call);
-                #[cfg(debug_assertions)]
-                {
-                    assert!(
-                        self.starter() != Err(Unsure::NotSeen),
-                        "{}",
-                        "rsfx ensures failed: self.starter() != Err(Unsure::NotSeen)"
-                    );
-                }
-                result
-            }
-            #[allow(dead_code, clippy::all)]
-            fn __rsfx_body_seems_started_by(&mut self, tool_call: ToolCallId) {
-                self.seems_by.say(tool_call);
+            fn __rsfx_body_started_by(&mut self, tool_call: ToolCallId, known: KnownBy) {
+                self.by.entry(tool_call).or_default().insert(known);
             }
 
             /// A tool call sent it a message, as a hook tells it. Which run asked for that is told apart.
+            /// It takes an id the provider wrote as a value alone: `route` says how sure that tie is by that.
             pub fn was_sent(&mut self, tool_call: ToolCallId) {
                 #[cfg(debug_assertions)]
                 let __rsfx_old_0 = tool_call.clone();
@@ -6831,7 +7031,8 @@ pub mod domain {
                 self.messages.insert(tool_call);
             }
 
-            /// An event names the run that started it.
+            /// An event names the run that started it. It takes an id the provider wrote as a value alone:
+            /// `route` says how sure that step up is by that.
             pub fn is_under(&mut self, parent: Parent) {
                 #[cfg(debug_assertions)]
                 let __rsfx_kept0 = parent.clone();
@@ -6853,7 +7054,8 @@ pub mod domain {
                 self.under.say(parent);
             }
 
-            /// The hook names the prompt the session was in when it started.
+            /// The hook names the prompt the session was in when it started. It takes an id the provider
+            /// wrote as a value alone.
             pub fn began_in(&mut self, prompt: PromptId) {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_began_in(prompt);
@@ -6873,6 +7075,7 @@ pub mod domain {
             }
 
             /// A record names the go of a run in which the instruction of this go of the subagent was given.
+            /// It takes an id the provider wrote as a value alone: `route` says how sure that tie is by that.
             pub fn was_given(&mut self, turn: TurnId, in_turn: TurnId) {
                 #[cfg(debug_assertions)]
                 let __rsfx_kept0 = turn.clone();
@@ -6934,13 +7137,14 @@ pub mod domain {
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_join(&mut self, other: Subagent) {
-                self.by.join(other.by);
+                for (tool_call, known) in other.by {
+                    self.by.entry(tool_call).or_default().extend(known);
+                }
                 self.under.join(other.under);
                 self.began.join(other.began);
                 for (turn, given) in other.given {
                     self.given.entry(turn).or_default().join(given);
                 }
-                self.seems_by.join(other.seems_by);
                 self.messages.extend(other.messages);
             }
 
@@ -6948,7 +7152,17 @@ pub mod domain {
                 &self.key
             }
 
-            /// The tool call that started it, and how sure that is: a record comes before what only seems so.
+            /// The tool calls of which one way of knowing at least is this sure, by their ids alone.
+            fn named_as(&self, sure: Strength) -> Told<&ToolCallId> {
+                let named = self
+                    .by
+                    .iter()
+                    .filter(|(_, ways)| ways.iter().any(|known| known.strength() == sure));
+                named.map(|(tool_call, _)| tool_call).collect()
+            }
+
+            /// The tool call that started it, and how sure that is: a record comes before an estimate, and two
+            /// that are as sure are not chosen between.
             pub fn starter(&self) -> Result<(&ToolCallId, Strength), Unsure> {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_starter();
@@ -6956,22 +7170,32 @@ pub mod domain {
                 {
                     assert!(
                         !matches!(result, Ok((_, Strength::Estimate)))
-                            || self.by.one() == Err(Unsure::NotSeen),
+                            || self.named_as(Strength::Record).one() == Err(Unsure::NotSeen),
                         "{}",
-                        "rsfx ensures failed: !matches!(result, Ok((_, Strength::Estimate))) || self.by.one() == Err(Unsure::NotSeen)"
+                        "rsfx ensures failed: !matches!(result, Ok((_, Strength::Estimate))) || self.named_as(Strength::Record).one() == Err(Unsure::NotSeen)"
+                    );
+                    assert!(
+                        result != Err(Unsure::Disputed)
+                            || Strength::ALL
+                                .iter()
+                                .any(|sure| self.named_as(*sure).each().count() > 1),
+                        "{}",
+                        "rsfx ensures failed: result != Err(Unsure::Disputed) || Strength::ALL.iter().any(|sure| self.named_as(*sure).each().count() > 1)"
                     );
                 }
                 result
             }
             #[allow(dead_code, clippy::all)]
             fn __rsfx_body_starter(&self) -> Result<(&ToolCallId, Strength), Unsure> {
-                match self.by.one() {
-                    Ok(tool_call) => Ok((tool_call, Strength::Record)),
+                let record = self.named_as(Strength::Record);
+                match record.one() {
+                    Ok(tool_call) => Ok((*tool_call, Strength::Record)),
                     Err(Unsure::Disputed) => Err(Unsure::Disputed),
-                    Err(Unsure::NotSeen) => self
-                        .seems_by
-                        .one()
-                        .map(|tool_call| (tool_call, Strength::Estimate)),
+                    Err(Unsure::NotSeen) => {
+                        let estimate = self.named_as(Strength::Estimate);
+                        let tool_call = estimate.one().copied()?;
+                        Ok((tool_call, Strength::Estimate))
+                    }
                 }
             }
 
@@ -7009,14 +7233,12 @@ pub mod domain {
                 self.given.get(turn).map_or(Err(Unsure::NotSeen), Told::one)
             }
 
-            /// Every tool call that is said to have started it, for the repository: also two that differ.
-            pub fn every_starter(&self) -> &Told<ToolCallId> {
-                &self.by
-            }
-
-            /// Every tool call that seems to have started it, for the repository.
-            pub fn every_seeming_starter(&self) -> &Told<ToolCallId> {
-                &self.seems_by
+            /// Every tool call that is said to have started it, once for each way its id was known, for the
+            /// repository: also two that differ.
+            pub fn every_starter(&self) -> impl Iterator<Item = (&ToolCallId, KnownBy)> {
+                self.by
+                    .iter()
+                    .flat_map(|(tool_call, ways)| ways.iter().map(move |known| (tool_call, *known)))
             }
 
             /// Every tool call that sent it a message, as a hook told, for the repository and the scope.
@@ -7050,12 +7272,13 @@ pub mod domain {
             let mut subagent = Subagent::named(key);
             for (kind, value) in facts {
                 let name = if value % 2 == 0 { "one" } else { "two" };
+                let known = KnownBy::ALL[usize::from(value / 2) % KnownBy::ALL.len()];
                 match kind % 7 {
-                    0 => subagent.started_by(ToolCallId::known(name)),
+                    0 => subagent.started_by(ToolCallId::known(name), known),
                     1 => subagent.is_under(Parent::Agent(AgentId::known(name))),
                     2 => subagent.is_under(Parent::Main),
                     3 => subagent.began_in(PromptId::known(name)),
-                    5 => subagent.seems_started_by(ToolCallId::known(name)),
+                    5 => subagent.started_by(ToolCallId::known(name), KnownBy::OutOfText),
                     6 => subagent.was_sent(ToolCallId::known(name)),
                     _ => subagent.was_given(TurnId::known("go"), TurnId::known(name)),
                 }
@@ -7093,7 +7316,7 @@ pub mod domain {
             /// `rsfx test` tries the property with many more; this keeps it in `cargo test`.
             #[test]
             fn the_property_holds_for_every_two_facts() {
-                let facts: Vec<(u8, u8)> = (0..14).map(|n| (n / 2, n % 2)).collect();
+                let facts: Vec<(u8, u8)> = (0..42).map(|n| (n / 6, n % 6)).collect();
                 for one in &facts {
                     for two in &facts {
                         assert!(
@@ -7136,6 +7359,58 @@ pub mod domain {
                 assert_eq!(told_by(&[(5, 0), (5, 1)]).starter(), Err(Unsure::Disputed));
                 let sent = told_by(&[(6, 0), (6, 1), (6, 0)]);
                 assert_eq!(sent.every_message().len(), 2);
+            }
+
+            /// REQ-49: one tool call that is known in two ways is one, and as sure as the surer of the two.
+            #[test]
+            fn a_tool_call_that_is_known_in_two_ways_is_one_and_as_sure_as_the_surer() {
+                let told = |facts: &[(&'static str, KnownBy)]| {
+                    let mut subagent = told_by(&[]);
+                    for (tool_call, known) in facts {
+                        subagent.started_by(ToolCallId::known(tool_call), *known);
+                    }
+                    subagent
+                };
+                let starter = |facts: &[(&'static str, KnownBy)]| {
+                    told(facts)
+                        .starter()
+                        .map(|(tool_call, sure)| (tool_call.clone(), sure))
+                };
+                let of = |tool_call: &'static str, sure| Ok((ToolCallId::known(tool_call), sure));
+                let (same, made, read) =
+                    (KnownBy::SameId, KnownBy::PutTogether, KnownBy::OutOfText);
+                assert_eq!(
+                    starter(&[("one", same), ("one", read)]),
+                    of("one", Strength::Record)
+                );
+                assert_eq!(
+                    starter(&[("one", made), ("one", read)]),
+                    of("one", Strength::Estimate)
+                );
+                // Two tool calls that are as sure are not chosen between.
+                assert_eq!(
+                    starter(&[("one", made), ("two", read)]),
+                    Err(Unsure::Disputed)
+                );
+                assert_eq!(
+                    starter(&[("one", same), ("two", same)]),
+                    Err(Unsure::Disputed)
+                );
+                assert_eq!(
+                    starter(&[("one", read), ("two", same)]),
+                    of("two", Strength::Record)
+                );
+                // A record of one of them says nothing of how the other is known.
+                assert_eq!(
+                    starter(&[("one", read), ("two", read), ("two", same)]),
+                    of("two", Strength::Record)
+                );
+                assert_eq!(
+                    told(&[("one", same), ("one", read)])
+                        .every_starter()
+                        .count(),
+                    2
+                );
             }
 
             #[test]
@@ -11894,6 +12169,9 @@ pub mod domain {
         };
 
         #[cfg(test)]
+        use super::evidence::KnownBy;
+
+        #[cfg(test)]
         use super::seen::{Look, Say, Sighting, Stand};
 
         #[cfg(test)]
@@ -12184,7 +12462,9 @@ pub mod domain {
 
             /// A record names the tool call that started the subagent.
             pub(super) fn started(self, agent: &'static str, by: &'static str) -> Records {
-                self.starts(agent, |told| told.started_by(ToolCallId::known(by)))
+                self.starts(agent, |told| {
+                    told.started_by(ToolCallId::known(by), KnownBy::SameId)
+                })
             }
 
             /// The session itself started the subagent in the prompt, as an event and the hook tell it.
@@ -12313,7 +12593,9 @@ pub mod domain {
 
             /// What is read of a hook names the tool call that started the subagent.
             pub(super) fn seems(self, agent: &'static str, by: &'static str) -> Records {
-                self.starts(agent, |told| told.seems_started_by(ToolCallId::known(by)))
+                self.starts(agent, |told| {
+                    told.started_by(ToolCallId::known(by), KnownBy::OutOfText)
+                })
             }
 
             /// A hook tells that the tool call sent the subagent a message.
@@ -12728,12 +13010,13 @@ pub mod domain {
         //!   gives way to the records that say it.
         //! - Where all a go can answer is followed, one way that stops stops the go. Of the reasons the first
         //!   in the order of `Stop`, then of the ids, is said: the order in which things were told says none.
+        //! - A way is no surer than the least sure of its steps.
 
         use std::collections::BTreeSet;
 
         use super::call::{Answers, AskedIn, Asker, Call, Run, Whole};
 
-        use super::evidence::Strength;
+        use super::evidence::{KnownBy, Strength};
 
         use super::label::Subject;
 
@@ -12801,12 +13084,45 @@ pub mod domain {
         /// By what the prompt was found.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Way {
-            /// The records lead to it.
+            /// Ids that are records lead to it.
             Records,
             /// No record of the subagent is read yet: it is the prompt its start was told in.
             Start,
-            /// A form no one promises leads to it. Through are then the subagent and those that started it.
+            /// An id on the way was put together or taken out of a text, or no id says which instruction a
+            /// go answers: through are then the subagent and those that started it.
             Form,
+        }
+
+        impl Way {
+            /// The word of a way that ids led up, all of them as sure as this.
+            fn by_ids(sure: Strength) -> Way {
+                #[cfg(debug_assertions)]
+                let __rsfx_kept0 = sure.clone();
+                #[allow(clippy::let_unit_value)]
+                let result = Self::__rsfx_body_by_ids(sure);
+                #[cfg(debug_assertions)]
+                {
+                    let sure = __rsfx_kept0;
+                    assert!(
+                        (result == Way::Records) == (sure == Strength::Record),
+                        "{}",
+                        "rsfx ensures failed: (result == Way::Records) == (sure == Strength::Record)"
+                    );
+                    assert!(
+                        result != Way::Start,
+                        "{}",
+                        "rsfx ensures failed: result != Way::Start"
+                    );
+                }
+                result
+            }
+            #[allow(dead_code, clippy::all)]
+            fn __rsfx_body_by_ids(sure: Strength) -> Way {
+                match sure {
+                    Strength::Record => Way::Records,
+                    Strength::Estimate => Way::Form,
+                }
+            }
         }
 
         /// The prompt a call served.
@@ -12825,8 +13141,9 @@ pub mod domain {
         }
 
         impl Served {
-            /// How sure the way to one of the prompts come by is. The nearest is told by the records alone,
-            /// also when a notice began it; those it continues are not.
+            /// How sure the way to one of the prompts come by is. The nearest is told by ids the provider
+            /// wrote as values, also when a notice began it. Those it continues are come by the tool call of
+            /// a notice, which is known out of its text.
             pub fn way_to(&self, prompt: &PromptId) -> Strength {
                 #[allow(clippy::let_unit_value)]
                 let result = self.__rsfx_body_way_to(prompt);
@@ -12859,10 +13176,10 @@ pub mod domain {
                         continued,
                         ..
                     } => match continued.first() {
-                        Some(nearest) if nearest != prompt => Strength::Estimate,
-                        Some(_) | None => Strength::Record,
+                        Some(nearest) if nearest != prompt => KnownBy::OutOfText.strength(),
+                        Some(_) | None => KnownBy::SameId.strength(),
                     },
-                    Served::Stopped { .. } => Strength::Record,
+                    Served::Stopped { .. } => KnownBy::SameId.strength(),
                 }
             }
 
@@ -13055,7 +13372,8 @@ pub mod domain {
             }
         }
 
-        /// Goes up from run to run; `through` takes the subagents on the way, the nearest first.
+        /// Goes up from run to run; `through` takes the subagents on the way, the nearest first. The way is as
+        /// sure as the least sure of the ids it came by.
         fn follow(
             scope: &Scope,
             from: Spot<'_>,
@@ -13063,8 +13381,11 @@ pub mod domain {
         ) -> Result<Reached, Stopped> {
             let whole = match from {
                 Spot::Call(whole) => whole,
-                Spot::Asked(asked) => return go_up(scope, asked, through),
+                Spot::Asked(asked) => {
+                    return go_up(scope, asked, KnownBy::SameId.strength(), through);
+                }
             };
+            let mut sure = KnownBy::SameId.strength();
             // The call that is followed, and the run it is followed in: another than its own of a copy.
             let mut of = whole;
             let mut place = match place_of(whole) {
@@ -13085,7 +13406,7 @@ pub mod domain {
                         return match prompt {
                             Some(id) => Ok(Reached {
                                 id,
-                                way: Way::Records,
+                                way: Way::by_ids(sure),
                             }),
                             None => Err(Stopped {
                                 why: Stop::NoPrompt,
@@ -13129,26 +13450,32 @@ pub mod domain {
                 };
                 match answers {
                     Ok(Answers::Opening) => match asked_to_start(scope, &key) {
-                        Ok((Asking::Call(call), _)) => {
+                        Ok((Asking::Call(call), tie)) => {
                             through.push(agent.clone());
-                            place = started_in(scope, &key).map_err(stopped)?.0;
+                            let (up, step) = started_in(scope, &key).map_err(stopped)?;
+                            place = up;
+                            sure = sure.along(tie).along(step);
                             of = &call.whole;
                         }
-                        Ok((Asking::Run(asked), _)) => {
+                        Ok((Asking::Run(asked), tie)) => {
                             through.push(agent);
-                            return go_up(scope, asked, through);
+                            return go_up(scope, asked, sure.along(tie), through);
                         }
                         Err(why @ (Stop::StartNotSeen | Stop::ToolCallNotSeen)) => {
                             return unsaid(why, through);
                         }
                         Err(why) => return Err(stopped(why)),
                     },
-                    Ok(Answers::Copied) => place = above(scope, &key).map_err(stopped)?.0,
+                    Ok(Answers::Copied) => {
+                        let (up, step) = above(scope, &key).map_err(stopped)?;
+                        place = up;
+                        sure = sure.along(step);
+                    }
                     Ok(Answers::Later(Some(prompt))) if sent(scope, &key, prompt) => {
                         through.push(agent);
                         return Ok(Reached {
                             id: prompt.clone(),
-                            way: Way::Records,
+                            way: Way::by_ids(sure),
                         });
                     }
                     Ok(Answers::Later(_)) => return Err(stopped(Stop::NotConfirmed)),
@@ -13166,6 +13493,7 @@ pub mod domain {
                                 client: None,
                                 by: own,
                             },
+                            sure,
                             through,
                         );
                     }
@@ -13177,10 +13505,11 @@ pub mod domain {
 
         /// Goes up from the go of a run by what each go answers. It falls back to no estimate: a go names the
         /// one its instruction was given in, or the way stops. From a subagent whose goes strands tell of, no
-        /// go names that: all it can answer are followed (`seemed`).
+        /// go names that: all it can answer are followed (`seemed`). `sure` is how sure the way to here is.
         fn go_up<'a>(
             scope: &'a Scope,
             from: &'a AskedIn,
+            mut sure: Strength,
             through: &mut Vec<AgentId>,
         ) -> Result<Reached, Stopped> {
             let mut asked = from;
@@ -13190,7 +13519,7 @@ pub mod domain {
                     Asker::Main(prompt) => {
                         return Ok(Reached {
                             id: prompt.clone(),
-                            way: Way::Records,
+                            way: Way::by_ids(sure),
                         });
                     }
                     Asker::Agent { id, turn } => (id, turn),
@@ -13219,7 +13548,9 @@ pub mod domain {
                     }
                     return Ok(reached);
                 }
-                asked = gave(scope, &key, turn).map_err(stopped)?;
+                let (up, step) = gave(scope, &key, turn).map_err(stopped)?;
+                asked = up;
+                sure = sure.along(step);
                 through.push(agent.clone());
             }
         }
@@ -13263,7 +13594,8 @@ pub mod domain {
                 }
                 let asked = match scope.goes(&of) {
                     Some(goes) => can_have_given(scope, &of, goes, &turn),
-                    None => gave(scope, &of, &turn).map(|one| vec![one]),
+                    // The way through here is an estimate by no id saying which instruction was answered.
+                    None => gave(scope, &of, &turn).map(|(one, _)| vec![one]),
                 };
                 match asked {
                     Ok(asked) => {
@@ -13378,22 +13710,29 @@ pub mod domain {
             }
         }
 
-        /// Who gave the subagent the instruction of a go: the run that asked for the tool call that started
-        /// it, or else the session itself that sent it a message, in the very go the instruction is told to
-        /// have been given in. What another subagent sent stops the way, as does what two tell differently.
-        fn gave<'a>(scope: &'a Scope, key: &AgentKey, turn: &TurnId) -> Result<&'a AskedIn, Stop> {
+        /// Who gave the subagent the instruction of a go, and how sure the ids that say it are: the run that
+        /// asked for the tool call that started it, or else the session itself that sent it a message, in the
+        /// very go the instruction is told to have been given in. What another subagent sent stops the way, as
+        /// does what two tell differently.
+        fn gave<'a>(
+            scope: &'a Scope,
+            key: &AgentKey,
+            turn: &TurnId,
+        ) -> Result<(&'a AskedIn, Strength), Stop> {
             #[allow(clippy::let_unit_value)]
             let result = __rsfx_body_gave(scope, key, turn);
             #[cfg(debug_assertions)]
             {
                 assert!(
-                    result.as_ref().map_or(true, |asked| scope
-                        .subagent(key)
-                        .is_some_and(|told| told
-                            .given_in(turn)
-                            .is_ok_and(|given_in| asked.by.is_in(given_in)))),
+                    result
+                        .as_ref()
+                        .map_or(true, |(asked, _)| scope
+                            .subagent(key)
+                            .is_some_and(|told| told
+                                .given_in(turn)
+                                .is_ok_and(|given_in| asked.by.is_in(given_in)))),
                     "{}",
-                    "rsfx ensures failed: result.as_ref().map_or(true, |asked| scope.subagent(key).is_some_and(|told| told.given_in(turn).is_ok_and(|given_in| asked.by.is_in(given_in))))"
+                    "rsfx ensures failed: result.as_ref().map_or(true, |(asked, _)| scope.subagent(key).is_some_and(|told| told.given_in(turn).is_ok_and(|given_in| asked.by.is_in(given_in))))"
                 );
             }
             result
@@ -13403,11 +13742,13 @@ pub mod domain {
             scope: &'a Scope,
             key: &AgentKey,
             turn: &TurnId,
-        ) -> Result<&'a AskedIn, Stop> {
+        ) -> Result<(&'a AskedIn, Strength), Stop> {
             let subagent = scope.subagent(key).ok_or(Stop::AnswerNotSeen)?;
             let given_in = told_or(subagent.given_in(turn), Stop::AnswerNotSeen, Stop::Disputed)?;
             let why = match asked_to_start(scope, key) {
-                Ok((Asking::Run(asked), _)) if asked.by.is_in(given_in) => return Ok(asked),
+                Ok((Asking::Run(asked), tie)) if asked.by.is_in(given_in) => {
+                    return Ok((asked, tie));
+                }
                 Ok((Asking::Run(_) | Asking::Call(_), _)) => Stop::NotConfirmed,
                 Err(why) => why,
             };
@@ -13415,7 +13756,7 @@ pub mod domain {
             for tool_call in scope.messages_to(key) {
                 match asking(scope, tool_call) {
                     Ok(Asking::Run(asked)) if asked.by.is_in(given_in) => match asked.by {
-                        Asker::Main(_) => return Ok(asked),
+                        Asker::Main(_) => return Ok((asked, KnownBy::SameId.strength())),
                         Asker::Agent { .. } => from_another = true,
                     },
                     Ok(Asking::Run(_) | Asking::Call(_)) => {}
@@ -13512,7 +13853,7 @@ pub mod domain {
             };
             let subagent = scope.subagent(key).ok_or(Stop::StartNotSeen)?;
             let parent = told_or(subagent.parent(), why, Stop::Disputed)?;
-            Ok((parent.clone(), Strength::Record))
+            Ok((parent.clone(), KnownBy::SameId.strength()))
         }
 
         /// The run that started the subagent, a copy of a response taken for a call of the run it is of.
@@ -13657,7 +13998,7 @@ pub mod domain {
         ) -> Vec<(AgentId, Strength)> {
             let mut line: Vec<(AgentId, Strength)> = Vec::new();
             let mut place = from;
-            let mut way = Strength::Record;
+            let mut way = KnownBy::SameId.strength();
             while let Parent::Agent(agent) = place {
                 if line.iter().any(|(held, _)| *held == agent) {
                     break;
@@ -14424,6 +14765,8 @@ pub mod domain {
                     ways,
                     [Strength::Record, Strength::Estimate, Strength::Estimate]
                 );
+                // What is continued is as sure as what is known out of a text.
+                assert_eq!(ways[1], KnownBy::OutOfText.strength());
                 assert_eq!(
                     served_by(&records, "c1").way_to(&prompt("p1")),
                     Strength::Record
@@ -14501,6 +14844,111 @@ pub mod domain {
                 assert_eq!(line(&later, "c"), both);
                 // Two records differ on what started `a`: it ends at `a`.
                 assert_eq!(line(&later.started("a", "t9"), "c"), both);
+            }
+
+            /// A way is no surer than the least sure of its steps, on each way there is: by what a call of an
+            /// opening answers, also when the run above answers a later instruction or a go of its own, by a
+            /// copy, and by what the goes answer.
+            #[test]
+            fn a_way_through_a_start_that_is_no_record_is_no_record() {
+                let told = |records: Records, agent, by: &'static str, known| {
+                    records.starts(agent, |told| told.started_by(ToolCallId::known(by), known))
+                };
+                for &known in KnownBy::ALL {
+                    let way = |id, through| match known {
+                        KnownBy::SameId => at(id, through),
+                        KnownBy::PutTogether | KnownBy::OutOfText => by_form(id, through),
+                    };
+                    let check = |records: &Records, call, expected: Served| {
+                        let served = served_by(records, call);
+                        assert_eq!(served, expected, "{known:?} {call}");
+                        assert_eq!(
+                            served.prompt().map(|id| served.way_to(id)),
+                            Some(known.strength()),
+                            "{known:?} {call}"
+                        );
+                    };
+                    // Each of two starts, by the calls that asked for them.
+                    for (part, agent_id, by) in
+                        [(Part::StartOfA, "a", "t1"), (Part::StartOfB, "b", "t2")]
+                    {
+                        let records = told(nested_without(part), agent_id, by, known);
+                        check(&records, "c", way("first", vec![agent("b"), agent("a")]));
+                    }
+                    // `a` started `b` by a call that answers a later instruction of the session, or a go of `a`.
+                    let above = || {
+                        let records = Records::new().call("c", Some("b"), None).answered(
+                            "c",
+                            "b",
+                            Answers::Opening,
+                        );
+                        told(
+                            records.call("in_a", Some("a"), None).asked("in_a", "t2"),
+                            "b",
+                            "t2",
+                            known,
+                        )
+                    };
+                    let later = above().answered("in_a", "a", Answers::Later(Some(prompt("late"))));
+                    let later = later
+                        .call("says", None, Some("late"))
+                        .sent("says", "t3", "a");
+                    check(&later, "c", way("late", vec![agent("b"), agent("a")]));
+                    let of_turn = above()
+                        .answered("in_a", "a", Answers::OfTurn(TurnId::known("a1")))
+                        .given("a", "a1", "p");
+                    let of_turn =
+                        of_turn
+                            .started("a", "of_a")
+                            .asked_within("of_a", None, "p", |_| {});
+                    check(&of_turn, "c", way("p", vec![agent("b"), agent("a")]));
+                    // A copy is a call of the run that started the subagent.
+                    let copy = Records::new().call("c", Some("a"), Some("late")).answered(
+                        "c",
+                        "a",
+                        Answers::Copied,
+                    );
+                    let copy = told(
+                        copy.call("main", None, Some("first")).asked("main", "t1"),
+                        "a",
+                        "t1",
+                        known,
+                    );
+                    check(&copy, "c", way("late", Vec::new()));
+                    // The tool call that started it was asked for by a run, and by no call.
+                    let opening = Records::new().call("c", Some("a"), None).answered(
+                        "c",
+                        "a",
+                        Answers::Opening,
+                    );
+                    let opening = told(
+                        opening.asked_within("of_a", None, "p", |_| {}),
+                        "a",
+                        "of_a",
+                        known,
+                    );
+                    check(&opening, "c", way("p", vec![agent("a")]));
+                    // By the goes: the start of the subagent, and that of the one above it.
+                    let goes = Records::new()
+                        .call_of_go("c", "a", "a1", None)
+                        .given("a", "a1", "p");
+                    let goes = told(
+                        goes.asked_within("of_a", None, "p", |_| {}),
+                        "a",
+                        "of_a",
+                        known,
+                    );
+                    check(&goes, "c", way("p", vec![agent("a")]));
+                    let below = goes
+                        .call_of_go("d", "b", "b1", None)
+                        .given("b", "b1", "a1")
+                        .started("b", "of_b");
+                    check(
+                        &below.asked_within("of_b", Some("a"), "a1", |_| {}),
+                        "d",
+                        way("p", vec![agent("b"), agent("a")]),
+                    );
+                }
             }
 
             #[test]
@@ -16989,7 +17437,7 @@ pub mod domain {
             Source {
                 by: evidence.by.clone(),
                 at: Some(evidence.at),
-                strength: evidence.strength.along(way),
+                strength: evidence.strength().along(way),
                 ground: Ground::ByLabel {
                     id: label.id(),
                     at: evidence.at,
@@ -17109,7 +17557,7 @@ pub mod domain {
         use super::chart::{Carried, Change, Chart, Owner, Signed};
 
         #[cfg(test)]
-        use super::evidence::Evidence;
+        use super::evidence::{Evidence, Warrant};
 
         #[cfg(test)]
         use super::label::{Asked, LabelSet, Placed as PlacedIn};
@@ -17150,10 +17598,14 @@ pub mod domain {
 
         #[cfg(test)]
         fn evidence_at(at: u8, strength: Strength) -> Evidence {
+            let warrant = match strength {
+                Strength::Record => Warrant::AtWork,
+                Strength::Estimate => Warrant::Afterwards,
+            };
             Evidence {
                 by: Writer::known("me"),
                 at: Moment::at(i64::from(at)),
-                strength,
+                warrant,
                 corrects: false,
             }
         }
@@ -18721,7 +19173,7 @@ pub mod app {
 
         use crate::domain::chart::Account;
 
-        use crate::domain::evidence::{Evidence, Strength};
+        use crate::domain::evidence::{Evidence, Warrant};
 
         use crate::domain::label::{
             Asked, Batch, Label, Placed, Slot, Subject, estimates_an_account, holding_on,
@@ -18781,11 +19233,11 @@ pub mod app {
             pub outweighed: usize,
         }
 
-        /// Gives every label asked for, or none.
+        /// Gives every label asked for, or none. How sure they are follows from what they rest on.
         pub fn give(
             wanted: Wanted,
             by: Writer,
-            strength: Strength,
+            warrant: Warrant,
             __eff_Clock: &dyn Clock,
             __eff_ChartRepository: &dyn ChartRepository,
             __eff_Ids: &mut dyn Ids,
@@ -18795,7 +19247,7 @@ pub mod app {
             let result = __rsfx_body_give(
                 wanted,
                 by,
-                strength,
+                warrant,
                 __eff_Clock,
                 __eff_ChartRepository,
                 __eff_Ids,
@@ -18817,7 +19269,7 @@ pub mod app {
         fn __rsfx_body_give(
             wanted: Wanted,
             by: Writer,
-            strength: Strength,
+            warrant: Warrant,
             __eff_Clock: &dyn Clock,
             __eff_ChartRepository: &dyn ChartRepository,
             __eff_Ids: &mut dyn Ids,
@@ -18843,7 +19295,7 @@ pub mod app {
             let evidence = Evidence {
                 by,
                 at: __eff_Clock.now(),
-                strength,
+                warrant,
                 corrects,
             };
             let mut sets = __eff_LabelRepository.of(&on)?;

@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokenprobe::store::Store;
 use tokenprobe_core::domain::call::{Call, Run, Source, Statement, Tokens, Unasked};
 use tokenprobe_core::domain::chart::{Change, Chart, Signed};
-use tokenprobe_core::domain::evidence::{Evidence, Strength};
+use tokenprobe_core::domain::evidence::{Evidence, Warrant};
 use tokenprobe_core::domain::label::{Asked, Batch, LabelSet, Subject};
 use tokenprobe_core::domain::tag::Tag;
 use tokenprobe_core::domain::unkept::Unkept;
@@ -131,7 +131,7 @@ pub fn evidence() -> Evidence {
     Evidence {
         by: me(),
         at: Moment::at(5),
-        strength: Strength::Record,
+        warrant: Warrant::AtWork,
         corrects: false,
     }
 }

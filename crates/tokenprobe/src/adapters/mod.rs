@@ -24,8 +24,7 @@
 //! This module is no adapter: it is the list of them. What is outside of the adapters asks an
 //! [`Agent`] for its words, and what it is [`Recorded`] or [`Hooked`] as for its session records and
 //! its hooks, and does not name the module for them. Each adapter makes the values of `shared`
-//! itself, and this module only asks the right one, but for what a request says of its tool call,
-//! which is put together here ([`tool_call_in`]). Which agent is meant is said here alone:
+//! itself, and this module only asks the right one. Which agent is meant is said here alone:
 //!
 //! - whose a hook is: the command `hook` is told it (`--for`, by [`Agent::typed`]), and `listen` knows
 //!   it by the path ([`Hooked::place_path`]);
@@ -63,7 +62,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tokenprobe_core::domain::call::Client;
-use tokenprobe_core::domain::evidence::Strength;
 use tokenprobe_core::domain::words::{ClientName, Moment, Purpose, SessionId};
 
 use self::antigravity::{
@@ -456,28 +454,9 @@ pub fn covers(mcp_client: &str) -> Option<&'static str> {
 /// there.
 pub fn tool_call_in(meta: &Value) -> Option<Requested<'_>> {
     Agent::ALL.into_iter().find_map(|agent| match agent {
-        Agent::ClaudeCode => {
-            let id = meta.get(provider::TOOL_CALL).filter(|id| !id.is_null())?;
-            Some(Requested {
-                member: provider::TOOL_CALL,
-                id,
-                within: None,
-                strength: Strength::Record,
-            })
-        }
-        Agent::Codex => Some(Requested {
-            member: codex_provider::TOOL_CALL,
-            id: codex_provider::tool_call(meta)?,
-            within: codex_provider::made_in(meta),
-            strength: Strength::Record,
-        }),
-        // What stands for the tool call is in no document of the client (REQ-49).
-        Agent::Antigravity => Some(Requested {
-            member: antigravity_provider::TOOL_CALL,
-            id: antigravity_provider::tool_call(meta)?,
-            within: antigravity_provider::made_in(meta),
-            strength: Strength::Estimate,
-        }),
+        Agent::ClaudeCode => provider::requested(meta),
+        Agent::Codex => codex_provider::requested(meta),
+        Agent::Antigravity => antigravity_provider::requested(meta),
     })
 }
 

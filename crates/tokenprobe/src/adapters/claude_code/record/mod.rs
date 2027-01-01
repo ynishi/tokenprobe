@@ -63,6 +63,7 @@ use std::io;
 use std::path::{Path as FilePath, PathBuf};
 
 use tokenprobe_core::domain::call::{Answers, Commit, Notice, Path, Ran};
+use tokenprobe_core::domain::evidence::KnownBy;
 use tokenprobe_core::domain::subagent::Parent;
 use tokenprobe_core::domain::words::{AgentKey, CallId, Moment, PromptId, SessionId, SkillName};
 
@@ -243,7 +244,7 @@ impl Reading {
         let subagent = telling.subagent(&key);
         // One that names no tool call says that the subagent is there, and no more.
         if let Some((tool_call, parent)) = &meta.started_by {
-            subagent.started_by(tool_call.clone());
+            subagent.started_by(tool_call.clone(), KnownBy::SameId);
             subagent.is_under(parent.clone());
         }
     }
@@ -403,7 +404,9 @@ impl Reading {
                     agent,
                 };
                 let subagent = telling.subagent(&key);
-                subagent.started_by(workflow.tool_call.clone());
+                // The id of the run the result names and that of the records in the directory
+                // named for it are values the client wrote, and they are alike.
+                subagent.started_by(workflow.tool_call.clone(), KnownBy::SameId);
                 subagent.is_under(Parent::Main);
             }
         }
