@@ -8,6 +8,15 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-02
+
+### Fixed
+
+- After an update, `listen` no longer names an older version as one that is there, and
+  another as the one that runs. It says what came of a look for a new version only when
+  that holds for its own version. After you updated with `cargo`, it looks itself then
+  and does not wait for the day.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added
@@ -422,7 +431,8 @@ its evidence.
 - `tokenprobe-core`: the domain, use cases and adapters behind the command, as
   a library; `tokenprobe` with `default-features = false` re-exports it.
 
-[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ynishi/tokenprobe/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/ynishi/tokenprobe/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/ynishi/tokenprobe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ynishi/tokenprobe/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ynishi/tokenprobe/compare/v0.4.0...v0.4.1

@@ -1,4 +1,4 @@
-//! `update`: goes over to a later version, by itself or when it is asked to (ADR-174).
+//! `update`: goes over to a later version, by itself or when it is asked to (ADR-174, ADR-192).
 //!
 //! The program holds the installer (`scripts/install.sh`) and runs it with `sh`. What is fetched,
 //! what a signature and a digest have to be, whether a version is later, and how it is put in place
@@ -11,18 +11,22 @@
 //!     ├─ it is below `versions` ─> by the installer
 //!     ├─ else, what was it built from? ─ a package ─> by cargo   the workflow of a release ─> by hand
 //!     ├─ a checkout ─> nothing is looked for
-//!     └─ else ─> is it due? ─ turned off | a day has not gone by | another process has the turn ─> no
+//!     └─ else ─> is it due? ─ turned off | a day has not gone by (*) | another process has the turn ─> no
 //!                 └─ yes ─> the time is written down
 //!                      ├─ by the installer ─> installer ─> the link leads to another version?
 //!                      └─ by cargo, by hand ─> installer --look ─> a later one is named
-//!   what came of it ─> written down ─> `listen` says it, whoever had the turn
+//!   what came of it ─> written down, with the version it holds for
+//!     ─> this version? ─ yes ─> `listen` says it, whoever had the turn
+//!                      └─ no ─> it is not said
+//! (*) `listen` does not wait for it when what is written down does not hold for its version, and a
+//!     look names a later version alone
 //! ```
 //!
 //! | file, beside `versions`; for a program that is not in there, in `.local/share/tokenprobe` of the home | holds |
 //! |---|---|
 //! | `versions/` | the versions the installer put there |
 //! | `updates-looked` | when a new version was last looked for, in seconds of Unix time; it is locked meanwhile |
-//! | `updates-came` | what there is to say of the last look, if there is anything |
+//! | `updates-came` | the version that what came of the last look holds for, and from the second line on what there is to say of it, if there is anything |
 //! | `updates-off` | nothing: while it is there, no process looks by itself |
 //!
 //! What always holds:
@@ -30,7 +34,7 @@
 //! - The one who asks with `tokenprobe update` is not held by `updates-off` or by the day: these are
 //!   for what tokenprobe does by itself.
 //! - The time is written down before the installer runs, so a failure is tried again after a day and
-//!   not before, whichever process comes next.
+//!   not before, whichever process of the same version comes next.
 //! - The installer has the lock as well, so the turn is taken until it ends, also when the process
 //!   that began it ends before.
 //! - No command waits for it but `tokenprobe update`, and none fails by it.
@@ -38,6 +42,14 @@
 //!   differ between a shell and a service. So what one turns off is off for the other.
 //! - `listen` says what came of it on standard error, each text once, also of a look of `mcp`: no one
 //!   reads what that says.
+//! - What came of a look holds for the version that looked, or for the one it put in place. A program
+//!   can be replaced after it, and a `mcp` of before an update goes on until its session ends. So
+//!   `listen` says nothing that holds for another version.
+//! - Of a program that is not updated by itself, `listen` then looks without waiting for the day to go
+//!   by, else a later version would not be named for as long as that `mcp` has the look of the day. It
+//!   does so at most once a day, so that two versions do not have each other look again and again.
+//! - Where a look puts the latest in place, the day is waited for: whoever went back to a version has
+//!   the time to turn the looking off.
 //! - A download that comes to a stop and a new program that does not end are given up, so the turn is
 //!   free again.
 //! - The one who can put a program on `PATH` decides which `sh` and which `curl` runs, as for every
@@ -104,10 +116,26 @@ mod on_unix {
     }
 
     /// Who has a new version looked for.
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Asked {
         ByItself,
+        /// By itself, to say what came of it: what holds for another version does not count.
+        ToSay,
         ByUser,
+    }
+
+    /// How a process that runs on asks: whether someone reads what it says, and how long ago it had a
+    /// look itself, if it had one.
+    fn asked(installed: Installed, is_read: bool, since: Option<Duration>) -> Asked {
+        let only_names = match installed {
+            Installed::ByRegistry | Installed::ByHand => true,
+            Installed::ByInstaller | Installed::FromSource => false,
+        };
+        if only_names && is_read && since.is_none_or(|since| since >= DAY) {
+            Asked::ToSay
+        } else {
+            Asked::ByItself
+        }
     }
 
     /// Where what is known of the updates is kept.
@@ -137,13 +165,38 @@ mod on_unix {
             self.data.join("updates-off")
         }
 
-        /// What there is to say of the last look.
+        /// What there is to say of the last look, which is empty when there is nothing; none when it
+        /// does not hold for this version.
         fn last(&self) -> io::Result<Option<String>> {
             match fs::read_to_string(self.came()) {
-                Ok(text) => Ok(Some(text).filter(|text| !text.is_empty())),
+                Ok(kept) => Ok(kept
+                    .split_once('\n')
+                    .filter(|(version, _)| *version == VERSION)
+                    .map(|(_, text)| text.to_string())),
                 Err(why) if why.kind() == ErrorKind::NotFound => Ok(None),
                 Err(why) => Err(why),
             }
+        }
+
+        /// Writes down, before a look, that it is one of this version: one that is ended before its end
+        /// is not due again at the next start. What holds for this version stays until the look ended.
+        fn begin(&self) -> Result<(), Came> {
+            match self.last() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) | Err(_) => self.keep(&Came::Same),
+            }
+        }
+
+        /// Writes down what came of a look, with the version it holds for.
+        fn keep(&self, came: &Came) -> Result<(), Came> {
+            let text = came.text().unwrap_or_default();
+            let kept = format!("{}\n{text}", came.holds_for());
+            fs::write(self.came(), kept).map_err(|why| {
+                Came::Failed(format!(
+                    "what came of the look cannot be written to {}: {why}",
+                    self.came().display()
+                ))
+            })
         }
     }
 
@@ -184,7 +237,7 @@ mod on_unix {
 
     /// Takes the turn to look for a new version; none when there is nothing to do now.
     fn due(places: &Places, asked: Asked) -> io::Result<Option<Turn>> {
-        if asked == Asked::ByItself && places.off().try_exists()? {
+        if asked != Asked::ByUser && places.off().try_exists()? {
             return Ok(None);
         }
         fs::create_dir_all(&places.data)?;
@@ -208,7 +261,12 @@ mod on_unix {
         let last = String::from_utf8_lossy(&last).trim().parse::<u64>().ok();
         let since = last.and_then(|last| now.checked_sub(last));
         let is_over = since.is_none_or(|since| since >= DAY.as_secs());
-        if asked == Asked::ByItself && !is_over {
+        let is_due = match asked {
+            Asked::ByItself => is_over,
+            Asked::ToSay => is_over || places.last()?.is_none(),
+            Asked::ByUser => true,
+        };
+        if !is_due {
             return Ok(None);
         }
         looked.rewind()?;
@@ -232,6 +290,15 @@ mod on_unix {
     }
 
     impl Came {
+        /// The version for which it is so. That one was put in place is for the new one to say: it is
+        /// the one that runs from then on.
+        fn holds_for(&self) -> &str {
+            match self {
+                Came::Changed(version) => version,
+                Came::Same | Came::Named(..) | Came::Keyless(_) | Came::Failed(_) => VERSION,
+            }
+        }
+
         /// What there is to say of it when no one asked.
         fn text(&self) -> Option<String> {
             match self {
@@ -264,18 +331,17 @@ mod on_unix {
 
     /// Uses a turn, for a program installed so, and writes down what there is to say of it.
     fn used(turn: Turn, installed: Installed, places: &Places, ledger: &Path) -> Came {
+        // It stops no update. What cannot be written here cannot be at the end either, and is said then.
+        let _ = places.begin();
         let came = match installed {
             Installed::ByInstaller => updated(turn, places, ledger),
             Installed::ByRegistry | Installed::ByHand => looked(turn, installed, ledger),
             Installed::FromSource => Ok(Came::Same),
         };
         let came = came.unwrap_or_else(|came| came);
-        match fs::write(places.came(), came.text().unwrap_or_default()) {
+        match places.keep(&came) {
             Ok(()) => came,
-            Err(why) => Came::Failed(format!(
-                "what came of the look cannot be written to {}: {why}",
-                places.came().display()
-            )),
+            Err(unwritten) => unwritten,
         }
     }
 
@@ -377,10 +443,14 @@ mod on_unix {
                 return;
             }
         };
+        let mut looked: Option<SystemTime> = None;
         loop {
-            match due(&places, Asked::ByItself) {
+            // A clock that was set back tells nothing, as with the time that is written down.
+            let since = looked.and_then(|at| at.elapsed().ok());
+            match due(&places, asked(installed, say.is_some(), since)) {
                 Ok(None) => {}
                 Ok(Some(turn)) => {
+                    looked = Some(SystemTime::now());
                     if let Some(text) = used(turn, installed, &places, ledger).text() {
                         tell(text);
                     }
@@ -389,8 +459,8 @@ mod on_unix {
             }
             // Another process may have looked, and have no one to say it to.
             match places.last() {
-                Ok(Some(text)) => tell(text),
-                Ok(None) => {}
+                Ok(Some(text)) if !text.is_empty() => tell(text),
+                Ok(Some(_) | None) => {}
                 Err(why) => tell(unknown(&places, &why)),
             }
             thread::sleep(ASK);
@@ -475,6 +545,72 @@ mod on_unix {
                     (by, Places::of_home(Path::new("/me")))
                 );
             }
+        }
+
+        #[test]
+        fn the_day_is_not_waited_for_by_one_that_is_read_names_alone_and_did_not_look_today() {
+            let (names, puts) = (Installed::ByRegistry, Installed::ByInstaller);
+            let today = Some(DAY - Duration::from_secs(1));
+            let cases = [
+                (names, true, None, Asked::ToSay),
+                (names, true, Some(DAY), Asked::ToSay),
+                (Installed::ByHand, true, None, Asked::ToSay),
+                (names, true, today, Asked::ByItself),
+                (names, false, None, Asked::ByItself),
+                (puts, true, None, Asked::ByItself),
+            ];
+            for (installed, is_read, since, expected) in cases {
+                assert_eq!(
+                    asked(installed, is_read, since),
+                    expected,
+                    "{installed:?} {is_read} {since:?}"
+                );
+            }
+        }
+
+        /// The places of a test, where a look was had just now and this came of it.
+        fn looked_just_now(test: &str, came: &str) -> Places {
+            let name = format!("tokenprobe_update_{}_{test}", std::process::id());
+            let data = env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&data);
+            fs::create_dir_all(&data).unwrap();
+            let places = Places { data };
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            fs::write(places.looked(), now.as_secs().to_string()).unwrap();
+            fs::write(places.came(), came).unwrap();
+            places
+        }
+
+        #[test]
+        fn what_holds_for_another_version_makes_a_look_due_to_say_it_and_for_nothing_else() {
+            let own = format!("{VERSION}\n");
+            let cases = [
+                ("other", "0.0.2\ntokenprobe 0.0.3 is there", true),
+                ("before", "tokenprobe 0.0.3 is there", true),
+                ("own", own.as_str(), false),
+            ];
+            for (test, came, is_due) in cases {
+                let places = looked_just_now(test, came);
+                assert!(due(&places, Asked::ByItself).unwrap().is_none(), "{test}");
+                let turn = due(&places, Asked::ToSay).unwrap();
+                assert_eq!(turn.is_some(), is_due, "{test}");
+                drop(turn);
+                fs::write(places.off(), "").unwrap();
+                assert!(due(&places, Asked::ToSay).unwrap().is_none(), "{test}");
+                fs::remove_dir_all(&places.data).unwrap();
+            }
+        }
+
+        #[test]
+        fn a_look_that_began_is_one_of_this_version_and_keeps_what_holds_for_it() {
+            let places = looked_just_now("begun", "0.0.2\ntokenprobe 0.0.3 is there");
+            assert!(places.begin().is_ok());
+            assert_eq!(places.last().unwrap().as_deref(), Some(""));
+            let named = Came::Named("99.0.0".to_string(), Installed::ByRegistry);
+            assert!(places.keep(&named).is_ok());
+            assert!(places.begin().is_ok());
+            assert_eq!(places.last().unwrap(), named.text());
+            fs::remove_dir_all(&places.data).unwrap();
         }
 
         #[test]

@@ -39,7 +39,7 @@ From a checkout of this repository: `cargo install --locked --path crates/tokenp
 
 `tokenprobe listen` and `tokenprobe mcp` look for a later version when they start
 and once a day while they run, in the background; `tokenprobe update` does so when
-you run it.
+you run it. After you updated with `cargo`, `listen` does not wait for the day.
 
 | installed by | what happens |
 |---|---|

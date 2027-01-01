@@ -3,12 +3,12 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tokenprobe");
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts");
@@ -314,9 +314,16 @@ fn what_came_of_a_look_of_mcp_is_said_by_listen() {
     let mcp = Running::start(place.command(&place.link(), &["mcp"]));
     let came = place.data().join("updates-came");
     until("mcp looked", || {
-        fs::read_to_string(&came).is_ok_and(|text| !text.is_empty())
+        fs::read_to_string(&came).is_ok_and(|kept| kept.lines().count() > 1)
     });
     drop(mcp);
+    let (_listen, line) = first_said_by_listen(&place);
+    assert!(line.contains("started to say its version, fails"), "{line}");
+    assert_eq!(place.runs(), 1);
+}
+
+/// Starts `listen`, and waits for the first line it says.
+fn first_said_by_listen(place: &Place) -> (Running, String) {
     let mut command = place.command(&place.link(), &["listen", "--port", "0"]);
     let mut listen = command
         .stdout(Stdio::null())
@@ -327,9 +334,57 @@ fn what_came_of_a_look_of_mcp_is_said_by_listen() {
     BufReader::new(listen.stderr.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let _listen = Running(listen);
-    assert!(line.contains("started to say its version, fails"), "{line}");
-    assert_eq!(place.runs(), 1);
+    (Running(listen), line)
+}
+
+/// Writes down that a version looked just now, and what came of it.
+fn looked_just_now(place: &Place, came: &str) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    fs::write(
+        place.data().join("updates-looked"),
+        now.as_secs().to_string(),
+    )
+    .unwrap();
+    fs::write(place.data().join("updates-came"), came).unwrap();
+}
+
+/// What a version that is not this one left there: one that names itself, and one of before that.
+const OF_ANOTHER: [&str; 2] = [
+    "0.0.2\ntokenprobe 0.0.3 is there",
+    "tokenprobe 0.0.3 is there",
+];
+
+#[test]
+fn what_holds_for_another_version_is_not_said_and_a_version_gone_back_to_stays_for_the_day() {
+    for (at, came) in OF_ANOTHER.into_iter().enumerate() {
+        let place = Place::of(&format!("another_{at}"), "1.0.0");
+        place.release("1.1.0");
+        looked_just_now(&place, came);
+        let mut command = place.command(&place.link(), &["listen", "--port", "0"]);
+        let mut listen = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = listen.stderr.take().unwrap();
+        let listen = Running(listen);
+        thread::sleep(A_WHILE);
+        drop(listen);
+        let mut said = String::new();
+        stderr.read_to_string(&mut said).unwrap();
+        assert!(!said.contains("0.0.3"), "{said}");
+        assert_eq!(place.runs(), 0, "{came}");
+        assert!(place.is_in_use("1.0.0"));
+    }
+}
+
+#[test]
+fn that_a_version_was_put_in_place_is_for_that_one_to_say() {
+    let place = Place::of("for_the_new", "1.0.0");
+    place.release("1.1.0");
+    said(&place.update(), "1.1.0 is installed now");
+    let kept = fs::read_to_string(place.data().join("updates-came")).unwrap();
+    assert_eq!(kept, "1.1.0\ntokenprobe 1.1.0 is installed now");
 }
 
 #[test]
